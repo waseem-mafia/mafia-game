@@ -2,7 +2,8 @@ export type CharacterRole =
   | "mafia_boss"
   | "mafia_silencer"
   | "hospital"
-  | "good_citizen";
+  | "good_citizen"
+  | "righteous_boy";
 
 export type PlayerStatus = "alive" | "eliminated";
 
@@ -18,8 +19,14 @@ export type GamePhase =
   | "night_results"
   | "day_discussion"
   | "voting"
+  | "righteous_boy_choice"
   | "vote_result"
   | "victory";
+
+export interface RoomSettings {
+  mafiaCount: 1 | 2;
+  enableRighteousBoy: boolean;
+}
 
 export interface Player {
   id: string;
@@ -51,7 +58,16 @@ export interface VoteOutcome {
   eliminatedPlayerId: string | null;
   eliminatedPlayerName: string | null;
   eliminatedPlayerRole: CharacterRole | null;
+  companionEliminatedPlayerId?: string | null;
+  companionEliminatedPlayerName?: string | null;
+  companionEliminatedPlayerRole?: CharacterRole | null;
   message: string;
+}
+
+export interface RighteousBoyChoiceState {
+  boyPlayerId: string;
+  boyPlayerName: string;
+  selectedTargetId: string | null;
 }
 
 export type WinningTeam = "mafia" | "citizens";
@@ -65,10 +81,12 @@ export interface RoomState {
   roomCode: string;
   phase: GamePhase;
   dayNumber: number;
+  settings?: RoomSettings;
   players: Record<string, Player>;
   nightActions: NightActions;
   nightOutcome: NightOutcome | null;
   voteTargetId: string | null;
   voteOutcome: VoteOutcome | null;
+  righteousBoyChoice?: RighteousBoyChoiceState | null;
   victoryState: VictoryState | null;
 }

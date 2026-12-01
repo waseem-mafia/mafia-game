@@ -1,6 +1,11 @@
-import type { CharacterRole } from "../types/game";
+import type { CharacterRole, RoomSettings } from "../types/game";
 
 export const MIN_PLAYERS = 4;
+
+export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
+  mafiaCount: 1,
+  enableRighteousBoy: true,
+};
 
 export interface RoleInfo {
   arabicName: string;
@@ -12,13 +17,13 @@ export const ROLE_META: Record<CharacterRole, RoleInfo> = {
   mafia_boss: {
     arabicName: "شيخ المافيا",
     shortAbility:
-      "يختار هدف الاغتيال في الليل (لا يغتال نفسه أو زميله)، وعند 7+ لاعبين يتولى التسكيت أيضاً إذا خرج زميله.",
+      "يختار هدف الاغتيال في الليل (لا يغتال نفسه أو زميله)، ويتولى التسكيت أيضاً إذا خرج زميله أو إذا كان هو فرد المافيا الوحيد.",
     badgeBg: "bg-[#7A1220]/25 border-[#7A1220] text-[#F5EFE6]",
   },
   mafia_silencer: {
     arabicName: "مافيا التسكيت",
     shortAbility:
-      "يختار إجبارياً لاعباً لتسكيته في الليل فيُمنع من الكلام نهاراً لكنه يصوّت، وعند 7+ لاعبين يتولى الاغتيال أيضاً إذا خرج زميله.",
+      "يختار إجبارياً لاعباً لتسكيته في الليل فيُمنع من الكلام نهاراً لكنه يصوّت، ويتولى الاغتيال أيضاً إذا خرج زميله.",
     badgeBg: "bg-[#5A0E18]/30 border-[#C8A45D]/50 text-[#F5EFE6]",
   },
   hospital: {
@@ -33,21 +38,36 @@ export const ROLE_META: Record<CharacterRole, RoleInfo> = {
       "يحلل أحداث الليل والنهار ويشارك في التصويت لكشف أفراد المافيا وإقصائهم.",
     badgeBg: "bg-[#1F1D26] border-white/15 text-[#F5EFE6]",
   },
+  righteous_boy: {
+    arabicName: "الولد الصالح",
+    shortAbility:
+      "من فريق المواطنين: إذا قُتل ليلاً يخرج بشكل طبيعي، أما إذا خرج بتصويت النهار (عند تفعيل البطاقة من الإعدادات) فتظهر له قائمة خاصة ليختار لاعباً واحداً من الأحياء (غير نفسه وغير المقصيين سابقاً) ليخرج معه.",
+    badgeBg: "bg-sky-950/50 border-sky-500/50 text-sky-200",
+  },
 };
 
-export function assignRolesRandomly(playerCount: number): CharacterRole[] {
+export function assignRolesRandomly(
+  playerCount: number,
+  settings: RoomSettings = DEFAULT_ROOM_SETTINGS
+): CharacterRole[] {
   const roles: CharacterRole[] = [];
 
-  if (playerCount <= 6) {
-    // 6 لاعبين وأقل: مافيا واحد فقط
-    roles.push("mafia_boss");
-  } else {
-    // 7 لاعبين فأكثر: 2 مافيا
+  const desiredMafia = settings.mafiaCount === 2 ? 2 : 1;
+  const maxAllowedMafia = Math.max(1, playerCount - 1);
+  const actualMafiaCount = Math.min(desiredMafia, maxAllowedMafia);
+
+  if (actualMafiaCount >= 2) {
     roles.push("mafia_boss", "mafia_silencer");
+  } else {
+    roles.push("mafia_boss");
   }
 
   if (playerCount - roles.length >= 1) {
     roles.push("hospital");
+  }
+
+  if (settings.enableRighteousBoy && playerCount - roles.length >= 1) {
+    roles.push("righteous_boy");
   }
 
   while (roles.length < playerCount) {

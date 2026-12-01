@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { get, onValue, ref, set, update } from "firebase/database";
-import { MIN_PLAYERS, ROLE_META, assignRolesRandomly } from "./config/gameRules";
+import { get, onValue, ref, remove, set, update } from "firebase/database";
+import {
+  DEFAULT_ROOM_SETTINGS,
+  MIN_PLAYERS,
+  ROLE_META,
+  assignRolesRandomly,
+} from "./config/gameRules";
 import { db } from "./firebase";
 import type {
   GamePhase,
   NightActions,
   NightOutcome,
   Player,
+  RighteousBoyChoiceState,
+  RoomSettings,
   RoomState,
   VictoryState,
   VoteOutcome,
@@ -72,6 +79,15 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [isRoleVisible, setIsRoleVisible] = useState<boolean>(false);
 
+  // نافذة إعدادات الغرفة للأدمن
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [draftMafiaCount, setDraftMafiaCount] = useState<1 | 2>(1);
+  const [draftEnableRighteousBoy, setDraftEnableRighteousBoy] =
+    useState<boolean>(true);
+
+  // نافذة تأكيد إنهاء القيم والعودة للغرفة للأدمن
+  const [isEndGameConfirmOpen, setIsEndGameConfirmOpen] = useState(false);
+
   // استماع لحظي لحالة الغرفة في Firebase
   useEffect(() => {
     if (!activeRoomCode) return;
@@ -99,6 +115,33 @@ export default function App() {
     [players, myPlayerId]
   );
 
+  // إذا كان اللاعب داخل غرفة نشطة وتم طرده من قبل الأدمن
+  useEffect(() => {
+    if (screen === "game" && activeRoomCode && myPlayerId && roomData) {
+      const stillInRoom = Boolean(roomData.players?.[myPlayerId]);
+      if (!stillInRoom) {
+        setScreen("home");
+        setActiveRoomCode("");
+        setMyPlayerId("");
+        setRoomData(null);
+        setIsRoleVisible(false);
+        setIsSettingsOpen(false);
+        setIsEndGameConfirmOpen(false);
+        setErrorMsg("تم إخراجك من الغرفة بواسطة المضيف.");
+      }
+    }
+  }, [screen, activeRoomCode, myPlayerId, roomData]);
+
+  const settings: RoomSettings = useMemo(
+    () => ({
+      mafiaCount: roomData?.settings?.mafiaCount ?? DEFAULT_ROOM_SETTINGS.mafiaCount,
+      enableRighteousBoy:
+        roomData?.settings?.enableRighteousBoy ??
+        DEFAULT_ROOM_SETTINGS.enableRighteousBoy,
+    }),
+    [roomData?.settings]
+  );
+
   const isAliveMe = me?.status === "alive";
   const isHost = me?.permission === "host";
   const phase: ExtendedGamePhase = roomData?.phase ?? "lobby";
@@ -108,6 +151,8 @@ export default function App() {
   const nightOutcome: NightOutcome | null = roomData?.nightOutcome ?? null;
   const voteTargetId: string = roomData?.voteTargetId ?? "";
   const voteOutcome: VoteOutcome | null = roomData?.voteOutcome ?? null;
+  const righteousBoyChoice: RighteousBoyChoiceState | null =
+    roomData?.righteousBoyChoice ?? null;
   const victoryState: VictoryState | null = roomData?.victoryState ?? null;
   const pendingVictoryState: VictoryState | null =
     roomData?.pendingVictoryState ?? null;
@@ -132,13 +177,11 @@ export default function App() {
     [alivePlayers]
   );
 
-  // إذا أُقصي المستشفى ينتهي دوره في اللعبة وتختفي قائمته تماماً
   const hasAliveHospital = useMemo(
     () => alivePlayers.some((p) => p.role === "hospital"),
     [alivePlayers]
   );
 
-  // إذا أُقصي أحد فردي المافيا وبقي فرد واحد حي من المافيا، يجمع القائمتين معاً
   const combinedSingleMafiaId = useMemo(() => {
     if (aliveMafiaPlayers.length === 1) {
       return aliveMafiaPlayers[0].id;
@@ -146,7 +189,6 @@ export default function App() {
     return null;
   }, [aliveMafiaPlayers]);
 
-  // المقصّى لا يمتلك أي قائمة أو صلاحية أبداً
   const canActAsKillBoss = useMemo(() => {
     if (!me || !isAliveMe) return false;
     if (me.role === "mafia_boss") return true;
@@ -171,10 +213,16 @@ export default function App() {
   );
 
   const canSilenceTonight = useMemo(() => {
-    if (aliveMafiaPlayers.length === 0) return false;
-    if (players.length <= 6) return true;
     return aliveMafiaPlayers.length > 0;
-  }, [aliveMafiaPlayers.length, players.length]);
+  }, [aliveMafiaPlayers.length]);
+
+  // الأحياء المتبقون لبطاقة الولد الصالح: أحياء حالياً، باستثناء نفسه وباستثناء المقصيين سابقاً
+  const righteousBoyEligibleTargets = useMemo(() => {
+    if (!righteousBoyChoice) return [];
+    return players.filter(
+      (p) => p.status === "alive" && p.id !== righteousBoyChoice.boyPlayerId
+    );
+  }, [players, righteousBoyChoice]);
 
   const handleGoHome = () => {
     setScreen("home");
@@ -183,11 +231,70 @@ export default function App() {
     setRoomData(null);
     setErrorMsg("");
     setIsRoleVisible(false);
+    setIsSettingsOpen(false);
+    setIsEndGameConfirmOpen(false);
   };
 
   const patchRoom = async (partial: Partial<ExtendedRoomState>) => {
     if (!activeRoomCode) return;
     await update(ref(db, `rooms/${activeRoomCode}`), partial);
+  };
+
+  const openSettingsModal = () => {
+    setDraftMafiaCount(settings.mafiaCount);
+    setDraftEnableRighteousBoy(settings.enableRighteousBoy);
+    setIsSettingsOpen(true);
+  };
+
+  const handleSaveSettings = async () => {
+    if (!isHost) return;
+    setErrorMsg("");
+    await patchRoom({
+      settings: {
+        mafiaCount: draftMafiaCount,
+        enableRighteousBoy: draftEnableRighteousBoy,
+      },
+    });
+    setIsSettingsOpen(false);
+  };
+
+  const handleKickPlayer = async (targetPlayerId: string) => {
+    if (!isHost || !activeRoomCode || phase !== "lobby") return;
+    if (targetPlayerId === myPlayerId) return;
+    setErrorMsg("");
+    await remove(ref(db, `rooms/${activeRoomCode}/players/${targetPlayerId}`));
+  };
+
+  // إنهاء القيم والعودة للغرفة للجميع (للأدمن فقط)
+  const handleConfirmEndGameToLobby = async () => {
+    if (!isHost) return;
+    setErrorMsg("");
+    setIsEndGameConfirmOpen(false);
+    setIsRoleVisible(false);
+
+    const resetPlayersMap: Record<string, Player> = {};
+    for (const p of players) {
+      resetPlayersMap[p.id] = {
+        ...p,
+        role: "good_citizen",
+        status: "alive",
+        isSilencedToday: false,
+        hasConfirmedRole: false,
+      };
+    }
+
+    await patchRoom({
+      phase: "lobby",
+      dayNumber: 1,
+      players: resetPlayersMap,
+      nightActions: EMPTY_NIGHT_ACTIONS,
+      nightOutcome: null,
+      voteTargetId: null,
+      voteOutcome: null,
+      righteousBoyChoice: null,
+      victoryState: null,
+      pendingVictoryState: null,
+    });
   };
 
   const resolveNightWithActions = async (
@@ -201,9 +308,7 @@ export default function App() {
     const mafiaAliveCount = currentAlive.filter((p) =>
       isMafiaRole(p.role)
     ).length;
-    const silenceActive =
-      mafiaAliveCount > 0 &&
-      (currentPlayers.length <= 6 ? true : mafiaAliveCount > 0);
+    const silenceActive = mafiaAliveCount > 0;
 
     const killTarget = currentKillable.find(
       (p) => p.id === actions.killTargetId
@@ -278,6 +383,7 @@ export default function App() {
       await patchRoom({
         players: playersMap,
         nightOutcome: outcome,
+        righteousBoyChoice: null,
         pendingVictoryState: winAfterNight,
         phase: "night_pending_reveal",
       });
@@ -288,6 +394,7 @@ export default function App() {
       await patchRoom({
         players: playersMap,
         nightOutcome: outcome,
+        righteousBoyChoice: null,
         victoryState: winAfterNight,
         pendingVictoryState: null,
         phase: "victory",
@@ -298,6 +405,7 @@ export default function App() {
     await patchRoom({
       players: playersMap,
       nightOutcome: outcome,
+      righteousBoyChoice: null,
       pendingVictoryState: null,
       phase: "night_results",
     });
@@ -346,11 +454,13 @@ export default function App() {
       roomCode: code,
       phase: "lobby",
       dayNumber: 1,
+      settings: { ...DEFAULT_ROOM_SETTINGS },
       players: { [hostId]: hostPlayer },
       nightActions: EMPTY_NIGHT_ACTIONS,
       nightOutcome: null,
       voteTargetId: null,
       voteOutcome: null,
+      righteousBoyChoice: null,
       victoryState: null,
       pendingVictoryState: null,
     };
@@ -360,6 +470,8 @@ export default function App() {
       setActiveRoomCode(code);
       setMyPlayerId(hostId);
       setIsRoleVisible(false);
+      setIsSettingsOpen(false);
+      setIsEndGameConfirmOpen(false);
       setScreen("game");
     } catch {
       setErrorMsg(
@@ -417,6 +529,8 @@ export default function App() {
       setActiveRoomCode(trimmedCode);
       setMyPlayerId(newId);
       setIsRoleVisible(false);
+      setIsSettingsOpen(false);
+      setIsEndGameConfirmOpen(false);
       setScreen("game");
     } catch {
       setErrorMsg("تعذر الانضمام للغرفة، تحقق من الاتصال بالإنترنت.");
@@ -437,7 +551,7 @@ export default function App() {
     }
     setErrorMsg("");
 
-    const assigned = assignRolesRandomly(players.length);
+    const assigned = assignRolesRandomly(players.length, settings);
     const playersMap: Record<string, Player> = {};
     players.forEach((p, idx) => {
       playersMap[p.id] = {
@@ -458,6 +572,7 @@ export default function App() {
       nightOutcome: null,
       voteTargetId: null,
       voteOutcome: null,
+      righteousBoyChoice: null,
       victoryState: null,
       pendingVictoryState: null,
     });
@@ -491,6 +606,7 @@ export default function App() {
       nightActions: EMPTY_NIGHT_ACTIONS,
       nightOutcome: null,
       voteOutcome: null,
+      righteousBoyChoice: null,
       pendingVictoryState: null,
       phase: "night_boss",
     });
@@ -557,6 +673,7 @@ export default function App() {
     await patchRoom({
       voteTargetId: null,
       voteOutcome: null,
+      righteousBoyChoice: null,
       phase: "day_discussion",
     });
   };
@@ -571,8 +688,12 @@ export default function App() {
           eliminatedPlayerId: null,
           eliminatedPlayerName: null,
           eliminatedPlayerRole: null,
+          companionEliminatedPlayerId: null,
+          companionEliminatedPlayerName: null,
+          companionEliminatedPlayerRole: null,
           message: "لم يتم إقصاء أي لاعب اليوم (امتناع أو تعادل في التصويت).",
         },
+        righteousBoyChoice: null,
         phase: "vote_result",
       });
       return;
@@ -588,16 +709,98 @@ export default function App() {
       playersMap[p.id] = p;
     }
 
+    const isVotedRighteousBoy =
+      Boolean(target) &&
+      target?.role === "righteous_boy" &&
+      settings.enableRighteousBoy;
+
+    const remainingAliveAfterBoy = updatedPlayers.filter(
+      (p) => p.status === "alive" && p.id !== target?.id
+    );
+
+    if (isVotedRighteousBoy && target && remainingAliveAfterBoy.length > 0) {
+      await patchRoom({
+        players: playersMap,
+        voteOutcome: {
+          eliminatedPlayerId: target.id,
+          eliminatedPlayerName: target.name,
+          eliminatedPlayerRole: target.role,
+          companionEliminatedPlayerId: null,
+          companionEliminatedPlayerName: null,
+          companionEliminatedPlayerRole: null,
+          message: `تم إقصاء ${target.name} (الولد الصالح) بتصويت المدينة في اليوم ${dayNumber}.`,
+        },
+        righteousBoyChoice: {
+          boyPlayerId: target.id,
+          boyPlayerName: target.name,
+          selectedTargetId: null,
+        },
+        phase: "righteous_boy_choice",
+      });
+      return;
+    }
+
     await patchRoom({
       players: playersMap,
       voteOutcome: {
         eliminatedPlayerId: target ? target.id : null,
         eliminatedPlayerName: target ? target.name : null,
         eliminatedPlayerRole: target ? target.role : null,
+        companionEliminatedPlayerId: null,
+        companionEliminatedPlayerName: null,
+        companionEliminatedPlayerRole: null,
         message: target
           ? `تم إقصاء ${target.name} بتصويت المدينة في اليوم ${dayNumber}.`
           : "تم إنهاء التصويت.",
       },
+      righteousBoyChoice: null,
+      phase: "vote_result",
+    });
+  };
+
+  const handleConfirmRighteousBoyChoice = async () => {
+    if (!righteousBoyChoice || myPlayerId !== righteousBoyChoice.boyPlayerId) {
+      return;
+    }
+    if (!righteousBoyChoice.selectedTargetId) {
+      setErrorMsg("يرجى اختيار لاعب واحد ليخرج معك.");
+      return;
+    }
+
+    const companion = players.find(
+      (p) => p.id === righteousBoyChoice.selectedTargetId
+    );
+    if (!companion || companion.status !== "alive") {
+      setErrorMsg("اللاعب المختار غير متاح.");
+      return;
+    }
+
+    setErrorMsg("");
+
+    const updatedPlayers = players.map((p) =>
+      p.id === companion.id ? { ...p, status: "eliminated" as const } : p
+    );
+    const playersMap: Record<string, Player> = {};
+    for (const p of updatedPlayers) {
+      playersMap[p.id] = p;
+    }
+
+    const updatedVoteOutcome: VoteOutcome = {
+      eliminatedPlayerId:
+        voteOutcome?.eliminatedPlayerId ?? righteousBoyChoice.boyPlayerId,
+      eliminatedPlayerName:
+        voteOutcome?.eliminatedPlayerName ?? righteousBoyChoice.boyPlayerName,
+      eliminatedPlayerRole: voteOutcome?.eliminatedPlayerRole ?? "righteous_boy",
+      companionEliminatedPlayerId: companion.id,
+      companionEliminatedPlayerName: companion.name,
+      companionEliminatedPlayerRole: companion.role,
+      message: `تم إقصاء ${righteousBoyChoice.boyPlayerName} (الولد الصالح) واختار أن يخرج معه ${companion.name} في اليوم ${dayNumber}.`,
+    };
+
+    await patchRoom({
+      players: playersMap,
+      voteOutcome: updatedVoteOutcome,
+      righteousBoyChoice: null,
       phase: "vote_result",
     });
   };
@@ -628,6 +831,7 @@ export default function App() {
       nightActions: EMPTY_NIGHT_ACTIONS,
       nightOutcome: null,
       voteOutcome: null,
+      righteousBoyChoice: null,
       pendingVictoryState: null,
       phase: "night_boss",
     });
@@ -637,8 +841,17 @@ export default function App() {
     .filter((p) => p.isSilencedToday)
     .map((p) => p.name);
 
+  const isRighteousBoyChoosingMe =
+    phase === "righteous_boy_choice" &&
+    Boolean(righteousBoyChoice) &&
+    myPlayerId === righteousBoyChoice?.boyPlayerId;
+
+  // زر إنهاء القيم والعودة للغرفة للأدمن فقط في كل شاشات اللعب بعد غرفة الانتظار
+  const showAdminEndGameButton =
+    screen === "game" && phase !== "lobby" && isHost;
+
   return (
-    <div className="min-h-screen bg-[#0B0B0E] text-[#F5EFE6] flex flex-col items-center justify-center p-4 relative">
+    <div className="min-h-screen bg-[#0B0B0E] text-[#F5EFE6] flex flex-col items-center justify-center p-4 pb-20 relative">
       {/* زر جانبي ثابت للعودة للصفحة الرئيسية */}
       {screen !== "home" && (
         <aside className="w-full max-w-md md:w-auto md:max-w-none md:fixed md:top-6 md:start-6 z-20 mb-3 md:mb-0">
@@ -650,6 +863,133 @@ export default function App() {
             <span>العودة للصفحة الرئيسية</span>
           </button>
         </aside>
+      )}
+
+      {/* زر إنهاء القيم والعودة للغرفة للأدمن فقط في مكان آمن بعيد عن أزرار اللعب */}
+      {showAdminEndGameButton && (
+        <div className="fixed bottom-4 end-4 z-30">
+          <button
+            type="button"
+            onClick={() => setIsEndGameConfirmOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-[#141318]/95 hover:bg-[#7A1220]/40 border border-[#7A1220]/70 text-[11px] font-bold text-[#F5EFE6]/85 hover:text-[#F5EFE6] shadow-2xl transition cursor-pointer"
+          >
+            إنهاء القيم والعودة للغرفة
+          </button>
+        </div>
+      )}
+
+      {/* نافذة تأكيد إنهاء القيم والعودة للغرفة */}
+      {isEndGameConfirmOpen && isHost && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#141318] border border-[#7A1220] rounded-2xl p-5 shadow-2xl space-y-4 text-center">
+            <h3 className="text-lg font-extrabold text-[#F5EFE6]">
+              تأكيد إنهاء القيم
+            </h3>
+            <p className="text-xs text-white/75 leading-relaxed">
+              هل أنت متأكد من إنهاء الجيم الحالي وإرجاع جميع اللاعبين إلى
+              غرفة الانتظار؟
+            </p>
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmEndGameToLobby}
+                className="flex-1 py-2.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] text-xs font-bold text-[#F5EFE6] transition cursor-pointer"
+              >
+                تأكيد الإلغاء والعودة
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEndGameConfirmOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-[#1F1D26] hover:bg-white/10 border border-white/10 text-xs font-semibold text-white/80 transition cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة إعدادات الغرفة للأدمن */}
+      {isSettingsOpen && isHost && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-5 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <h3 className="text-lg font-extrabold text-[#C8A45D]">
+                إعدادات الغرفة
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(false)}
+                className="text-xs text-white/60 hover:text-white cursor-pointer"
+              >
+                إغلاق ✕
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#F5EFE6]/90">
+                عدد المافيا في القيم
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {([1, 2] as const).map((count) => {
+                  const active = draftMafiaCount === count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setDraftMafiaCount(count)}
+                      className={`py-3 rounded-xl border text-sm font-extrabold transition cursor-pointer ${
+                        active
+                          ? "bg-[#7A1220]/45 border-[#C8A45D] text-[#F5EFE6]"
+                          : "bg-[#0B0B0E] border-white/10 text-white/70 hover:bg-white/5"
+                      }`}
+                    >
+                      {count === 1 ? "1 مافيا" : "2 مافيا"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#F5EFE6]/90">
+                بطاقة "الولد الصالح"
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDraftEnableRighteousBoy(true)}
+                  className={`py-3 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                    draftEnableRighteousBoy
+                      ? "bg-emerald-950/70 border-emerald-400 text-emerald-200"
+                      : "bg-[#0B0B0E] border-white/10 text-white/70 hover:bg-white/5"
+                  }`}
+                >
+                  مفعّلة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftEnableRighteousBoy(false)}
+                  className={`py-3 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                    !draftEnableRighteousBoy
+                      ? "bg-[#7A1220]/40 border-[#7A1220] text-[#F5EFE6]"
+                      : "bg-[#0B0B0E] border-white/10 text-white/70 hover:bg-white/5"
+                  }`}
+                >
+                  معطّلة
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSaveSettings}
+              className="w-full py-3 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold text-sm hover:opacity-95 transition cursor-pointer"
+            >
+              حفظ الإعدادات
+            </button>
+          </div>
+        </div>
       )}
 
       <div className="w-full max-w-md min-w-0 space-y-5">
@@ -750,16 +1090,18 @@ export default function App() {
               ))}
             </div>
             <div className="text-xs text-white/70 bg-[#0B0B0E] p-3.5 rounded-xl border border-white/10 space-y-1.5 leading-relaxed">
-              <p>• 6 لاعبين وأقل: مافيا واحد. 7 لاعبين فأكثر: 2 مافيا.</p>
               <p>
-                • إذا تم إقصاء أحد المافيا (شيخ المافيا أو مافيا التسكيت)،
-                يستلم الفرد المتبقي من المافيا القائمتين معاً (الاغتيال
-                والتسكيت).
+                • يحدد الأدمن من إعدادات الغرفة عدد المافيا (1 أو 2) وتفعيل أو
+                تعطيل بطاقة الولد الصالح.
+              </p>
+              <p>
+                • إذا خرج الولد الصالح بالتصويت (وكانت البطاقة مفعّلة) يختار
+                لاعباً واحداً من الأحياء (غير نفسه وغير المقصيين سابقاً) ليخرج
+                معه.
               </p>
               <p>
                 • أي لاعب يتم إقصاؤه ينتهي دوره بالكامل ولا تظهر له أي قائمة
-                أبداً — وحتى المستشفى إذا أُقصي ينتهي دوره في الجيم وتختفي
-                قائمته.
+                أبداً.
               </p>
             </div>
             <button
@@ -782,13 +1124,33 @@ export default function App() {
                   {activeRoomCode}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyCode}
-                className="px-3.5 py-2 rounded-lg bg-[#C8A45D]/15 border border-[#C8A45D]/40 text-xs font-semibold text-[#C8A45D] hover:bg-[#C8A45D]/25 transition cursor-pointer"
-              >
-                {copied ? "تم النسخ ✓" : "نسخ الرمز"}
-              </button>
+              <div className="flex items-center gap-2">
+                {isHost && (
+                  <button
+                    type="button"
+                    onClick={openSettingsModal}
+                    className="px-3 py-2 rounded-lg bg-[#1F1D26] border border-[#C8A45D]/40 text-xs font-bold text-[#C8A45D] hover:bg-white/10 transition cursor-pointer"
+                  >
+                    الإعدادات
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="px-3.5 py-2 rounded-lg bg-[#C8A45D]/15 border border-[#C8A45D]/40 text-xs font-semibold text-[#C8A45D] hover:bg-[#C8A45D]/25 transition cursor-pointer"
+                >
+                  {copied ? "تم النسخ ✓" : "نسخ الرمز"}
+                </button>
+              </div>
+            </div>
+
+            {/* ملخص الإعدادات الحالية للغرفة */}
+            <div className="flex items-center justify-between bg-[#0B0B0E] px-3.5 py-2.5 rounded-xl border border-white/10 text-xs text-white/75">
+              <span>المافيا: {settings.mafiaCount}</span>
+              <span>
+                الولد الصالح:{" "}
+                {settings.enableRighteousBoy ? "مفعّلة" : "معطّلة"}
+              </span>
             </div>
 
             <div className="space-y-2">
@@ -815,6 +1177,16 @@ export default function App() {
                         </span>
                       )}
                     </div>
+
+                    {isHost && p.id !== myPlayerId && (
+                      <button
+                        type="button"
+                        onClick={() => handleKickPlayer(p.id)}
+                        className="px-2.5 py-1 rounded-lg bg-[#7A1220]/25 hover:bg-[#7A1220]/50 border border-[#7A1220] text-[11px] font-bold text-[#F5EFE6] transition cursor-pointer"
+                      >
+                        طرد
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1471,6 +1843,82 @@ export default function App() {
           </section>
         )}
 
+        {/* شاشة الولد الصالح الخاصة عند خروجه بالتصويت */}
+        {screen === "game" &&
+          phase === "righteous_boy_choice" &&
+          righteousBoyChoice && (
+            <section className="bg-[#141318] border border-sky-500/50 rounded-2xl p-6 shadow-2xl space-y-5">
+              {isRighteousBoyChoosingMe ? (
+                <>
+                  <div className="space-y-1">
+                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950 text-sky-200 border border-sky-600/50">
+                      قدرة الولد الصالح
+                    </span>
+                    <h2 className="text-xl font-bold text-sky-200">
+                      اختر لاعباً ليخرج معك
+                    </h2>
+                    <p className="text-xs text-white/70 leading-relaxed">
+                      تظهر لك الأسماء المتبقية على قيد الحياة فقط (باستثناء نفسك
+                      والمقصيين سابقاً).
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    {righteousBoyEligibleTargets.map((p) => {
+                      const selected =
+                        righteousBoyChoice.selectedTargetId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            patchRoom({
+                              righteousBoyChoice: {
+                                ...righteousBoyChoice,
+                                selectedTargetId: p.id,
+                              },
+                            })
+                          }
+                          className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                            selected
+                              ? "bg-sky-950/80 border-sky-400 text-[#F5EFE6]"
+                              : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
+                          }`}
+                        >
+                          <span>{p.name}</span>
+                          <span className="text-xs text-sky-300">
+                            {selected ? "مختار للخروج ✓" : "اختيار"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmRighteousBoyChoice}
+                    className="w-full py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                  >
+                    تأكيد اختيار اللاعب
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-3 text-center py-3">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950/70 text-sky-200 border border-sky-600/40">
+                    لحظة حاسمة
+                  </span>
+                  <h2 className="text-xl font-bold text-[#F5EFE6]">
+                    الولد الصالح يختار الآن من سيأخذه معه
+                  </h2>
+                  <p className="text-xs text-white/70 leading-relaxed">
+                    تم إقصاء {righteousBoyChoice.boyPlayerName} بالتصويت، وهو
+                    الآن يختار لاعباً واحداً ليخرج معه...
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
+
         {/* شاشة نتيجة التصويت وكرت المقصّى */}
         {screen === "game" && phase === "vote_result" && voteOutcome && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl text-center space-y-5">
@@ -1501,6 +1949,34 @@ export default function App() {
                 </div>
               )}
 
+            {voteOutcome.companionEliminatedPlayerName &&
+              voteOutcome.companionEliminatedPlayerRole && (
+                <div
+                  className={`p-5 rounded-2xl border space-y-2 ${
+                    ROLE_META[voteOutcome.companionEliminatedPlayerRole].badgeBg
+                  }`}
+                >
+                  <p className="text-xs text-white/60">
+                    اللاعب الذي اختاره الولد الصالح ليخرج معه
+                  </p>
+                  <p className="text-2xl font-extrabold text-[#F5EFE6]">
+                    {voteOutcome.companionEliminatedPlayerName}
+                  </p>
+                  <p className="text-lg font-extrabold text-[#C8A45D]">
+                    {
+                      ROLE_META[voteOutcome.companionEliminatedPlayerRole]
+                        .arabicName
+                    }
+                  </p>
+                  <p className="text-xs text-white/75 leading-relaxed">
+                    {
+                      ROLE_META[voteOutcome.companionEliminatedPlayerRole]
+                        .shortAbility
+                    }
+                  </p>
+                </div>
+              )}
+
             {isHost ? (
               <button
                 type="button"
@@ -1522,53 +1998,31 @@ export default function App() {
           <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl text-center space-y-5">
             <div className="space-y-2">
               <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/20 text-[#C8A45D] border border-[#C8A45D]/40 font-bold">
-                نهاية الجولة
+                نهاية اللعبة
               </span>
               <h2 className="text-3xl font-extrabold text-[#C8A45D]">
                 {victoryState.winner === "mafia"
-                  ? "فوز المافيا!"
-                  : "فوز المواطنين!"}
+                  ? "فوز المافيا"
+                  : "فوز المواطنين"}
               </h2>
-              <p className="text-xs text-white/80 leading-relaxed">
+              <p className="text-sm text-white/80 leading-relaxed">
                 {victoryState.reason}
               </p>
             </div>
 
-            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 text-right space-y-2">
-              <p className="text-xs text-white/60">كشف الأدوار النهائي:</p>
-              <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-                {players.map((p) => (
-                  <li
-                    key={p.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#141318] border border-white/10 text-xs"
-                  >
-                    <span className="font-semibold">{p.name}</span>
-                    <span className="text-[#C8A45D] font-bold">
-                      {ROLE_META[p.role].arabicName}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-2">
-              {isHost && (
-                <button
-                  type="button"
-                  onClick={handleStartGame}
-                  className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
-                >
-                  لعب جولة جديدة بنفس اللاعبين
-                </button>
-              )}
+            {isHost ? (
               <button
                 type="button"
-                onClick={handleGoHome}
-                className="w-full py-2.5 rounded-xl border border-white/10 text-xs text-white/70 hover:bg-white/5 transition cursor-pointer"
+                onClick={handleConfirmEndGameToLobby}
+                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
               >
-                العودة إلى الشاشة الرئيسية
+                العودة إلى غرفة الانتظار
               </button>
-            </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                بانتظار المضيف لإعادة الجميع إلى غرفة الانتظار...
+              </div>
+            )}
           </section>
         )}
       </div>
