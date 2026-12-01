@@ -5,6 +5,7 @@ import {
   MIN_PLAYERS,
   ROLE_META,
   assignRolesRandomly,
+  shuffleArray,
 } from "./config/gameRules";
 import { db } from "./firebase";
 import type {
@@ -18,13 +19,6 @@ import type {
   VictoryState,
   VoteOutcome,
 } from "./types/game";
-
-type ExtendedGamePhase = GamePhase | "night_pending_reveal";
-
-type ExtendedRoomState = Omit<RoomState, "phase"> & {
-  phase: ExtendedGamePhase;
-  pendingVictoryState?: VictoryState | null;
-};
 
 function generateRoomCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -74,7 +68,7 @@ export default function App() {
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [activeRoomCode, setActiveRoomCode] = useState("");
   const [myPlayerId, setMyPlayerId] = useState("");
-  const [roomData, setRoomData] = useState<ExtendedRoomState | null>(null);
+  const [roomData, setRoomData] = useState<RoomState | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [copied, setCopied] = useState(false);
   const [isRoleVisible, setIsRoleVisible] = useState<boolean>(false);
@@ -95,7 +89,7 @@ export default function App() {
     const roomRef = ref(db, `rooms/${activeRoomCode}`);
     const unsubscribe = onValue(roomRef, (snapshot) => {
       if (snapshot.exists()) {
-        const val = snapshot.val() as ExtendedRoomState;
+        const val = snapshot.val() as RoomState;
         setRoomData(val);
       } else {
         setRoomData(null);
@@ -144,7 +138,7 @@ export default function App() {
 
   const isAliveMe = me?.status === "alive";
   const isHost = me?.permission === "host";
-  const phase: ExtendedGamePhase = roomData?.phase ?? "lobby";
+  const phase: GamePhase = roomData?.phase ?? "lobby";
   const dayNumber: number = roomData?.dayNumber ?? 1;
   const nightActions: NightActions =
     roomData?.nightActions ?? EMPTY_NIGHT_ACTIONS;
@@ -159,6 +153,11 @@ export default function App() {
 
   const alivePlayers = useMemo(
     () => players.filter((p) => p.status === "alive"),
+    [players]
+  );
+
+  const eliminatedPlayers = useMemo(
+    () => players.filter((p) => p.status !== "alive"),
     [players]
   );
 
@@ -216,7 +215,6 @@ export default function App() {
     return aliveMafiaPlayers.length > 0;
   }, [aliveMafiaPlayers.length]);
 
-  // الأحياء المتبقون لبطاقة الولد الصالح: أحياء حالياً، باستثناء نفسه وباستثناء المقصيين سابقاً
   const righteousBoyEligibleTargets = useMemo(() => {
     if (!righteousBoyChoice) return [];
     return players.filter(
@@ -235,7 +233,7 @@ export default function App() {
     setIsEndGameConfirmOpen(false);
   };
 
-  const patchRoom = async (partial: Partial<ExtendedRoomState>) => {
+  const patchRoom = async (partial: Partial<RoomState>) => {
     if (!activeRoomCode) return;
     await update(ref(db, `rooms/${activeRoomCode}`), partial);
   };
@@ -265,7 +263,6 @@ export default function App() {
     await remove(ref(db, `rooms/${activeRoomCode}/players/${targetPlayerId}`));
   };
 
-  // إنهاء القيم والعودة للغرفة للجميع (للأدمن فقط)
   const handleConfirmEndGameToLobby = async () => {
     if (!isHost) return;
     setErrorMsg("");
@@ -450,7 +447,7 @@ export default function App() {
       hasConfirmedRole: false,
     };
 
-    const initialState: ExtendedRoomState = {
+    const initialState: RoomState = {
       roomCode: code,
       phase: "lobby",
       dayNumber: 1,
@@ -500,7 +497,7 @@ export default function App() {
         return;
       }
 
-      const existing = snap.val() as ExtendedRoomState;
+      const existing = snap.val() as RoomState;
       if (existing.phase !== "lobby") {
         setErrorMsg("اللعبة بدأت بالفعل في هذه الغرفة.");
         return;
@@ -551,12 +548,16 @@ export default function App() {
     }
     setErrorMsg("");
 
-    const assigned = assignRolesRandomly(players.length, settings);
+    const shuffledPlayers = shuffleArray(players);
+    const assignedRoles = shuffleArray(
+      assignRolesRandomly(shuffledPlayers.length, settings)
+    );
+
     const playersMap: Record<string, Player> = {};
-    players.forEach((p, idx) => {
+    shuffledPlayers.forEach((p, idx) => {
       playersMap[p.id] = {
         ...p,
-        role: assigned[idx],
+        role: assignedRoles[idx],
         status: "alive",
         isSilencedToday: false,
         hasConfirmedRole: false,
@@ -758,6 +759,19 @@ export default function App() {
     });
   };
 
+  const handleSelectRighteousBoyTarget = async (targetId: string) => {
+    if (!righteousBoyChoice || myPlayerId !== righteousBoyChoice.boyPlayerId) {
+      return;
+    }
+    setErrorMsg("");
+    await patchRoom({
+      righteousBoyChoice: {
+        ...righteousBoyChoice,
+        selectedTargetId: targetId,
+      },
+    });
+  };
+
   const handleConfirmRighteousBoyChoice = async () => {
     if (!righteousBoyChoice || myPlayerId !== righteousBoyChoice.boyPlayerId) {
       return;
@@ -846,13 +860,77 @@ export default function App() {
     Boolean(righteousBoyChoice) &&
     myPlayerId === righteousBoyChoice?.boyPlayerId;
 
-  // زر إنهاء القيم والعودة للغرفة للأدمن فقط في كل شاشات اللعب بعد غرفة الانتظار
   const showAdminEndGameButton =
     screen === "game" && phase !== "lobby" && isHost;
 
+  const renderStatusChips = () => (
+    <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-3">
+      <div className="flex items-center justify-between text-xs text-white/60">
+        <span>اللاعبون الأحياء ({alivePlayers.length})</span>
+        {silencedAliveNames.length > 0 && (
+          <span className="text-amber-300">
+            مسكّت: {silencedAliveNames.join("، ")}
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {alivePlayers.map((p) => {
+          const isYou = p.id === myPlayerId;
+          const isSilenced = Boolean(p.isSilencedToday);
+          return (
+            <span
+              key={p.id}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold ${
+                isSilenced
+                  ? "bg-amber-500/15 border-amber-400/60 text-amber-200"
+                  : "bg-[#141318] border-white/15 text-[#F5EFE6]"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isSilenced ? "bg-amber-400" : "bg-emerald-400"
+                }`}
+              />
+              <span>{p.name}</span>
+              {isYou && (
+                <span className="px-1.5 py-0.5 rounded-full bg-white/10 text-[10px] text-white/80">
+                  أنت
+                </span>
+              )}
+              {isSilenced && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-[10px] font-bold text-amber-300">
+                  مسكّت
+                </span>
+              )}
+            </span>
+          );
+        })}
+      </div>
+
+      {eliminatedPlayers.length > 0 && (
+        <div className="pt-2.5 border-t border-white/10 space-y-2">
+          <p className="text-[11px] text-white/45">
+            المستبعدون ({eliminatedPlayers.length})
+          </p>
+          <div className="flex flex-wrap gap-1.5 opacity-65">
+            {eliminatedPlayers.map((p) => (
+              <span
+                key={p.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#141318]/80 border border-white/10 text-[11px] text-white/50 line-through"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-500/70" />
+                <span>{p.name}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-[#0B0B0E] text-[#F5EFE6] flex flex-col items-center justify-center p-4 pb-20 relative">
-      {/* زر جانبي ثابت للعودة للصفحة الرئيسية */}
       {screen !== "home" && (
         <aside className="w-full max-w-md md:w-auto md:max-w-none md:fixed md:top-6 md:start-6 z-20 mb-3 md:mb-0">
           <button
@@ -865,7 +943,6 @@ export default function App() {
         </aside>
       )}
 
-      {/* زر إنهاء القيم والعودة للغرفة للأدمن فقط في مكان آمن بعيد عن أزرار اللعب */}
       {showAdminEndGameButton && (
         <div className="fixed bottom-4 end-4 z-30">
           <button
@@ -878,7 +955,6 @@ export default function App() {
         </div>
       )}
 
-      {/* نافذة تأكيد إنهاء القيم والعودة للغرفة */}
       {isEndGameConfirmOpen && isHost && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141318] border border-[#7A1220] rounded-2xl p-5 shadow-2xl space-y-4 text-center">
@@ -909,7 +985,6 @@ export default function App() {
         </div>
       )}
 
-      {/* نافذة إعدادات الغرفة للأدمن */}
       {isSettingsOpen && isHost && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-5 shadow-2xl space-y-5">
@@ -1011,7 +1086,6 @@ export default function App() {
           </div>
         )}
 
-        {/* الشاشة الرئيسية */}
         {screen === "home" && (
           <main className="w-full min-w-0 overflow-hidden bg-[#141318] border border-white/10 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-5">
             <div className="space-y-2">
@@ -1070,7 +1144,6 @@ export default function App() {
           </main>
         )}
 
-        {/* شاشة القواعد */}
         {screen === "rules" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-4">
             <h2 className="text-xl font-bold text-[#C8A45D]">
@@ -1091,16 +1164,16 @@ export default function App() {
             </div>
             <div className="text-xs text-white/70 bg-[#0B0B0E] p-3.5 rounded-xl border border-white/10 space-y-1.5 leading-relaxed">
               <p>
-                • يحدد الأدمن من إعدادات الغرفة عدد المافيا (1 أو 2) وتفعيل أو
+                - يحدد الأدمن من إعدادات الغرفة عدد المافيا (1 أو 2) وتفعيل أو
                 تعطيل بطاقة الولد الصالح.
               </p>
               <p>
-                • إذا خرج الولد الصالح بالتصويت (وكانت البطاقة مفعّلة) يختار
+                - إذا خرج الولد الصالح بالتصويت (وكانت البطاقة مفعّلة) يختار
                 لاعباً واحداً من الأحياء (غير نفسه وغير المقصيين سابقاً) ليخرج
                 معه.
               </p>
               <p>
-                • أي لاعب يتم إقصاؤه ينتهي دوره بالكامل ولا تظهر له أي قائمة
+                - أي لاعب يتم إقصاؤه ينتهي دوره بالكامل ولا تظهر له أي قائمة
                 أبداً.
               </p>
             </div>
@@ -1114,7 +1187,6 @@ export default function App() {
           </section>
         )}
 
-        {/* غرفة الانتظار */}
         {screen === "game" && phase === "lobby" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between bg-[#0B0B0E] p-4 rounded-xl border border-[#C8A45D]/30">
@@ -1144,7 +1216,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* ملخص الإعدادات الحالية للغرفة */}
             <div className="flex items-center justify-between bg-[#0B0B0E] px-3.5 py-2.5 rounded-xl border border-white/10 text-xs text-white/75">
               <span>المافيا: {settings.mafiaCount}</span>
               <span>
@@ -1158,22 +1229,24 @@ export default function App() {
                 <span>اللاعبون المنضمون ({players.length})</span>
                 <span>الحد الأدنى: {MIN_PLAYERS}</span>
               </div>
-              <ul className="space-y-2 max-h-56 overflow-y-auto">
+              <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto">
                 {players.map((p) => (
-                  <li
+                  <div
                     key={p.id}
-                    className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-[#0B0B0E] border border-white/10"
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#0B0B0E] border border-white/10 min-w-0"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold">{p.name}</span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-xs sm:text-sm truncate">
+                        {p.name}
+                      </span>
                       {p.id === myPlayerId && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-white/80">
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-white/80">
                           أنت
                         </span>
                       )}
                       {p.permission === "host" && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#C8A45D]/20 text-[#C8A45D] border border-[#C8A45D]/40">
-                          المضيف
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-[#C8A45D]/20 text-[#C8A45D] border border-[#C8A45D]/40">
+                          مضيف
                         </span>
                       )}
                     </div>
@@ -1182,14 +1255,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleKickPlayer(p.id)}
-                        className="px-2.5 py-1 rounded-lg bg-[#7A1220]/25 hover:bg-[#7A1220]/50 border border-[#7A1220] text-[11px] font-bold text-[#F5EFE6] transition cursor-pointer"
+                        className="shrink-0 px-2 py-1 rounded-lg bg-[#7A1220]/25 hover:bg-[#7A1220]/50 border border-[#7A1220] text-[10px] font-bold text-[#F5EFE6] transition cursor-pointer"
                       >
                         طرد
                       </button>
                     )}
-                  </li>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </div>
 
             <div className="space-y-2 pt-2">
@@ -1221,7 +1294,6 @@ export default function App() {
           </section>
         )}
 
-        {/* كشف الأدوار السرّي على هاتف كل لاعب */}
         {screen === "game" && phase === "role_reveal" && me && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="space-y-1">
@@ -1298,7 +1370,6 @@ export default function App() {
           </section>
         )}
 
-        {/* اليوم الأول للتعارف */}
         {screen === "game" && phase === "first_day_intro" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="space-y-1.5">
@@ -1312,21 +1383,7 @@ export default function App() {
               </p>
             </div>
 
-            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2">
-              <p className="text-xs text-white/55">
-                اللاعبون الأحياء ({alivePlayers.length})
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {alivePlayers.map((p) => (
-                  <span
-                    key={p.id}
-                    className="px-3 py-1 rounded-lg bg-[#141318] border border-white/10 text-xs font-semibold"
-                  >
-                    {p.name}
-                  </span>
-                ))}
-              </div>
-            </div>
+            {renderStatusChips()}
 
             {isHost ? (
               <button
@@ -1344,7 +1401,6 @@ export default function App() {
           </section>
         )}
 
-        {/* الليل - قائمة الاغتيال */}
         {screen === "game" && phase === "night_boss" && (
           <section className="bg-[#141318] border border-[#7A1220]/60 rounded-2xl p-6 shadow-2xl space-y-5">
             {canActAsKillBoss ? (
@@ -1365,7 +1421,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
                   {killableTargets.map((p) => {
                     const selected = nightActions.killTargetId === p.id;
                     return (
@@ -1380,14 +1436,16 @@ export default function App() {
                             },
                           })
                         }
-                        className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                        className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
                           selected
                             ? "bg-[#7A1220]/40 border-[#C8A45D] text-[#F5EFE6]"
                             : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
                         }`}
                       >
-                        <span>{p.name}</span>
-                        <span className="text-xs text-[#C8A45D]">
+                        <span className="text-sm font-bold truncate w-full">
+                          {p.name}
+                        </span>
+                        <span className="text-[11px] text-[#C8A45D]">
                           {selected ? "هدف الاغتيال ✓" : "اختيار"}
                         </span>
                       </button>
@@ -1442,7 +1500,6 @@ export default function App() {
           </section>
         )}
 
-        {/* الليل - قائمة التسكيت */}
         {screen === "game" && phase === "night_silencer" && (
           <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl space-y-5">
             {canActAsSilencer ? (
@@ -1462,7 +1519,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
                   {alivePlayers.map((p) => {
                     const selected = nightActions.silenceTargetId === p.id;
                     return (
@@ -1477,14 +1534,16 @@ export default function App() {
                             },
                           })
                         }
-                        className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                        className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
                           selected
                             ? "bg-[#C8A45D]/20 border-[#C8A45D] text-[#F5EFE6]"
                             : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
                         }`}
                       >
-                        <span>{p.name}</span>
-                        <span className="text-xs text-[#C8A45D]">
+                        <span className="text-sm font-bold truncate w-full">
+                          {p.name}
+                        </span>
+                        <span className="text-[11px] text-[#C8A45D]">
                           {selected ? "هدف التسكيت ✓" : "اختيار"}
                         </span>
                       </button>
@@ -1537,25 +1596,24 @@ export default function App() {
           </section>
         )}
 
-        {/* الليل - قائمة المستشفى */}
-        {screen === "game" && phase === "night_hospital" && hasAliveHospital && (
+        {screen === "game" && phase === "night_hospital" && (
           <section className="bg-[#141318] border border-emerald-500/40 rounded-2xl p-6 shadow-2xl space-y-5">
             {canActAsHospital ? (
               <>
                 <div className="space-y-1">
-                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-emerald-950 text-emerald-300 border border-emerald-700/50">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-emerald-950/70 text-emerald-200 border border-emerald-500/50">
                     الليلة {dayNumber} • خطوة المستشفى
                   </span>
-                  <h2 className="text-2xl font-bold text-emerald-300">
+                  <h2 className="text-2xl font-bold text-emerald-200">
                     قائمة المستشفى
                   </h2>
                   <p className="text-xs text-white/65">
-                    حماية المستشفى إجبارية — اختر لاعباً لحمايته الليلة (يمكنك
-                    حماية نفسك).
+                    الحماية إجبارية — اختر لاعباً لحمايته من الاغتيال الليلة
+                    (يمكنك اختيار نفسك).
                   </p>
                 </div>
 
-                <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
                   {alivePlayers.map((p) => {
                     const selected = nightActions.protectTargetId === p.id;
                     return (
@@ -1570,15 +1628,17 @@ export default function App() {
                             },
                           })
                         }
-                        className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                        className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
                           selected
-                            ? "bg-emerald-950/80 border-emerald-400 text-[#F5EFE6]"
+                            ? "bg-emerald-950/75 border-emerald-400 text-emerald-100"
                             : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
                         }`}
                       >
-                        <span>{p.name}</span>
-                        <span className="text-xs text-emerald-300">
-                          {selected ? "تحت الحماية ✓" : "اختيار"}
+                        <span className="text-sm font-bold truncate w-full">
+                          {p.name}
+                        </span>
+                        <span className="text-[11px] text-emerald-300">
+                          {selected ? "محمي ✓" : "حماية"}
                         </span>
                       </button>
                     );
@@ -1590,64 +1650,39 @@ export default function App() {
                   onClick={handleConfirmHospitalAndResolveNight}
                   className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[#0B0B0E] font-extrabold transition cursor-pointer"
                 >
-                  تأكيد الحماية وحفظ قرار الليل
+                  تأكيد الحماية وإنهاء قرارات الليل
                 </button>
               </>
             ) : (
               <div className="space-y-4 text-center py-2">
-                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-emerald-950/70 text-emerald-300 border border-emerald-700/40">
-                  الليلة {dayNumber} • داخل المستشفى
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#1F1D26] text-[#C8A45D] border border-[#C8A45D]/30">
+                  الليلة {dayNumber} • رعاية الليل
                 </span>
                 <h2 className="text-xl font-bold text-[#F5EFE6]">
-                  {isAliveMe
-                    ? "الطاقم الطبي في حالة استنفار"
-                    : "انتهى دورك في اللعبة"}
+                  {isAliveMe ? "الليل مستمر في المدينة" : "انتهى دورك في اللعبة"}
                 </h2>
                 <p className="text-xs text-white/70 leading-relaxed">
                   {isAliveMe
-                    ? "المستشفى يختار الآن من سيحصل على الحماية الليلة. ابقَ هادئاً وانتظر إشراقة الصباح."
+                    ? "يتم الآن إتمام قرار الحماية الليلي قبل إعلان نتائج الليل."
                     : "تم إقصاؤك من اللعبة ولا توجد لك أي قوائم أو أدوار بعد الإقصاء."}
                 </p>
-
-                <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-3.5 text-right space-y-2 text-xs">
-                  <div className="flex justify-between text-white/65">
-                    <span>حالتك الحالية:</span>
-                    <span className="font-semibold text-[#F5EFE6]">
-                      {isAliveMe ? "على قيد الحياة" : "مستبعد (منتهي الدور)"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-white/65">
-                    <span>الأحياء في المدينة:</span>
-                    <span className="font-semibold text-emerald-300">
-                      {alivePlayers.length} لاعبين
-                    </span>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-white/45">
-                  بانتظار تأكيد الحماية...
-                </p>
+                {renderStatusChips()}
               </div>
             )}
           </section>
         )}
 
-        {/* انتظار إظهار نتائج الليل من الأدمن */}
         {screen === "game" && phase === "night_pending_reveal" && (
-          <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl space-y-5 text-center">
-            <div className="space-y-2">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                الليلة {dayNumber} • اكتمال قرارات الليل
+          <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl text-center space-y-5">
+            <div className="space-y-1.5">
+              <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                الليلة {dayNumber} • اكتملت القرارات
               </span>
-              <h2 className="text-xl font-bold text-[#F5EFE6]">
+              <h2 className="text-2xl font-bold">نتائج الليل جاهزة</h2>
+              <p className="text-xs text-white/70">
                 {isHost
-                  ? "نتائج الليل جاهزة للإظهار"
-                  : "الليل شارف على الانتهاء"}
-              </h2>
-              <p className="text-xs text-white/70 leading-relaxed">
-                {isHost
-                  ? "تم تسجيل قرارات الليل بنجاح. اضغط الزر بالأسفل لإظهار نتائج الليل للجميع."
-                  : "تم تسجيل قرارات الليل، وبانتظار الأدمن لإظهار نتائج الليل للجميع."}
+                  ? "اضغط على الزر لإعلان أحداث الليل لجميع اللاعبين."
+                  : "بانتظار المضيف لكشف نتائج الليل..."}
               </p>
             </div>
 
@@ -1657,50 +1692,36 @@ export default function App() {
                 onClick={handleRevealNightResultsByAdmin}
                 className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
               >
-                إظهار نتائج الليل للجميع
+                إعلان نتائج الليل
               </button>
             ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار الأدمن لإظهار كل شيء للكل...
-              </div>
+              renderStatusChips()
             )}
           </section>
         )}
 
-        {/* نتائج الليل */}
-        {screen === "game" && phase === "night_results" && nightOutcome && (
+        {screen === "game" && phase === "night_results" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                إشراقة الصباح • نتائج الليلة {dayNumber}
+                صباح اليوم {dayNumber} • أحداث الليل
               </span>
-              <h2 className="text-xl font-bold">ما الذي حدث في الليل؟</h2>
+              <h2 className="text-2xl font-bold">ملخص ما جرى في الليل</h2>
             </div>
 
-            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2.5 text-sm leading-relaxed">
-              {nightOutcome.summaryLines.map((line, i) => (
-                <p key={i} className="text-[#F5EFE6]/90">
-                  • {line}
-                </p>
-              ))}
-            </div>
-
-            {nightOutcome.eliminatedPlayerName &&
-              nightOutcome.eliminatedPlayerRole && (
-                <div
-                  className={`p-4 rounded-xl border text-center space-y-1 ${
-                    ROLE_META[nightOutcome.eliminatedPlayerRole].badgeBg
-                  }`}
-                >
-                  <p className="text-xs text-white/60">كرت المغتال</p>
-                  <p className="text-lg font-extrabold">
-                    {nightOutcome.eliminatedPlayerName}
+            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2 text-xs leading-relaxed">
+              {nightOutcome && nightOutcome.summaryLines.length > 0 ? (
+                nightOutcome.summaryLines.map((line, i) => (
+                  <p key={i} className="text-[#F5EFE6]/90">
+                    • {line}
                   </p>
-                  <p className="text-sm font-bold text-[#C8A45D]">
-                    {ROLE_META[nightOutcome.eliminatedPlayerRole].arabicName}
-                  </p>
-                </div>
+                ))
+              ) : (
+                <p className="text-white/70">مرّ الليل بهدوء دون أحداث.</p>
               )}
+            </div>
+
+            {renderStatusChips()}
 
             {isHost ? (
               <button
@@ -1708,7 +1729,7 @@ export default function App() {
                 onClick={handleStartDayDiscussion}
                 className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
               >
-                بدء نقاش النهار (اليوم {dayNumber})
+                بدء نقاش النهار
               </button>
             ) : (
               <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
@@ -1718,46 +1739,19 @@ export default function App() {
           </section>
         )}
 
-        {/* النقاش النهاري */}
         {screen === "game" && phase === "day_discussion" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                اليوم {dayNumber} • مرحلة النقاش والتحليل
+                اليوم {dayNumber} • نقاش النهار
               </span>
-              <h2 className="text-xl font-bold">نقاش النهار</h2>
+              <h2 className="text-2xl font-bold">نقاش وتحليل المدينة</h2>
               <p className="text-xs text-white/70 leading-relaxed">
-                تبادلوا الأدلة والشكوك حول ما حدث في الليل قبل الانتقال إلى
-                التصويت.
+                تناقشوا حول أحداث الليلة وقرروا من المشتبه به قبل فتح التصويت.
               </p>
             </div>
 
-            {silencedAliveNames.length > 0 && (
-              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 leading-relaxed">
-                <strong>تنبيه التسكيت:</strong> {silencedAliveNames.join("، ")}{" "}
-                مسكّت اليوم — لا يمكنه الكلام في النقاش لكن يحق له التصويت.
-              </div>
-            )}
-
-            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2">
-              <p className="text-xs text-white/60">
-                اللاعبون الأحياء ({alivePlayers.length})
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {alivePlayers.map((p) => (
-                  <span
-                    key={p.id}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
-                      p.isSilencedToday
-                        ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
-                        : "bg-[#141318] border-white/10 text-[#F5EFE6]"
-                    }`}
-                  >
-                    {p.name} {p.isSilencedToday ? "(مسكّت)" : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
+            {renderStatusChips()}
 
             {isHost ? (
               <button
@@ -1765,32 +1759,31 @@ export default function App() {
                 onClick={() => patchRoom({ voteTargetId: null, phase: "voting" })}
                 className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
               >
-                الانتقال إلى التصويت
+                بدء التصويت
               </button>
             ) : (
               <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لبدء التصويت...
+                بانتظار المضيف لفتح التصويت...
               </div>
             )}
           </section>
         )}
 
-        {/* التصويت والإقصاء */}
         {screen === "game" && phase === "voting" && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+          <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="space-y-1">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#7A1220]/30 text-[#F5EFE6] border border-[#7A1220]">
-                اليوم {dayNumber} • قرار الأغلبية
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                اليوم {dayNumber} • التصويت
               </span>
-              <h2 className="text-xl font-bold">التصويت على الإقصاء</h2>
+              <h2 className="text-2xl font-bold">تصويت إقصاء لاعب</h2>
               <p className="text-xs text-white/65">
                 {isHost
-                  ? "اختر اللاعب الذي قررت المدينة إقصاءه، أو اتركه بدون إقصاء في حال التعادل أو الامتناع."
-                  : "عرض حالة التصويت الحالية — اختيار اللاعب وتأكيد الإقصاء متاح للأدمن فقط."}
+                  ? "حدد اللاعب المراد إقصاؤه أو اتركه بدون اختيار ثم أكد التصويت."
+                  : "يتم الآن حسم قرار التصويت في المدينة..."}
               </p>
             </div>
 
-            <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
               {alivePlayers.map((p) => {
                 const selected = voteTargetId === p.id;
                 return (
@@ -1798,27 +1791,20 @@ export default function App() {
                     key={p.id}
                     type="button"
                     disabled={!isHost}
-                    onClick={() => {
-                      if (!isHost) return;
-                      patchRoom({ voteTargetId: selected ? null : p.id });
-                    }}
-                    className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition ${
-                      selected
-                        ? "bg-[#7A1220]/35 border-[#C8A45D] text-[#F5EFE6]"
-                        : "bg-[#0B0B0E] border-white/10 text-white/80"
+                    onClick={() => patchRoom({ voteTargetId: p.id })}
+                    className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition ${
+                      !isHost ? "opacity-80 cursor-default" : "cursor-pointer"
                     } ${
-                      isHost
-                        ? "hover:bg-white/5 cursor-pointer"
-                        : "opacity-85 cursor-default"
+                      selected
+                        ? "bg-[#7A1220]/45 border-[#C8A45D] text-[#F5EFE6]"
+                        : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
                     }`}
                   >
-                    <span>{p.name}</span>
-                    <span className="text-xs text-[#C8A45D]">
-                      {selected
-                        ? "مختار للإقصاء ✓"
-                        : isHost
-                        ? "اختيار"
-                        : "بانتظار الأدمن"}
+                    <span className="text-sm font-bold truncate w-full">
+                      {p.name}
+                    </span>
+                    <span className="text-[11px] text-[#C8A45D]">
+                      {selected ? "مختار للإقصاء ✓" : isHost ? "اختيار" : "حي"}
                     </span>
                   </button>
                 );
@@ -1829,21 +1815,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleConfirmVote}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
               >
-                {voteTargetId
-                  ? "تأكيد إقصاء اللاعب المختار"
-                  : "إنهاء التصويت بدون إقصاء"}
+                تأكيد نتيجة التصويت
               </button>
             ) : (
               <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار الأدمن لاعتماد نتيجة التصويت...
+                بانتظار المضيف لتأكيد التصويت...
               </div>
             )}
           </section>
         )}
 
-        {/* شاشة الولد الصالح الخاصة عند خروجه بالتصويت */}
         {screen === "game" &&
           phase === "righteous_boy_choice" &&
           righteousBoyChoice && (
@@ -1851,19 +1834,19 @@ export default function App() {
               {isRighteousBoyChoosingMe ? (
                 <>
                   <div className="space-y-1">
-                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950 text-sky-200 border border-sky-600/50">
-                      قدرة الولد الصالح
+                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950/70 text-sky-200 border border-sky-500/50">
+                      قرار الولد الصالح
                     </span>
-                    <h2 className="text-xl font-bold text-sky-200">
+                    <h2 className="text-2xl font-bold text-sky-200">
                       اختر لاعباً ليخرج معك
                     </h2>
-                    <p className="text-xs text-white/70 leading-relaxed">
-                      تظهر لك الأسماء المتبقية على قيد الحياة فقط (باستثناء نفسك
-                      والمقصيين سابقاً).
+                    <p className="text-xs text-white/70">
+                      تم إقصاؤك بالتصويت — اختر لاعباً واحداً من الأحياء (غير
+                      نفسك وغير المستبعدين سابقاً) ليخرج معك.
                     </p>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {righteousBoyEligibleTargets.map((p) => {
                       const selected =
                         righteousBoyChoice.selectedTargetId === p.id;
@@ -1871,23 +1854,18 @@ export default function App() {
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() =>
-                            patchRoom({
-                              righteousBoyChoice: {
-                                ...righteousBoyChoice,
-                                selectedTargetId: p.id,
-                              },
-                            })
-                          }
-                          className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                          onClick={() => handleSelectRighteousBoyTarget(p.id)}
+                          className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
                             selected
-                              ? "bg-sky-950/80 border-sky-400 text-[#F5EFE6]"
+                              ? "bg-sky-950/80 border-sky-400 text-sky-100"
                               : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
                           }`}
                         >
-                          <span>{p.name}</span>
-                          <span className="text-xs text-sky-300">
-                            {selected ? "مختار للخروج ✓" : "اختيار"}
+                          <span className="text-sm font-bold truncate w-full">
+                            {p.name}
+                          </span>
+                          <span className="text-[11px] text-sky-300">
+                            {selected ? "سيخرج معك ✓" : "اختيار"}
                           </span>
                         </button>
                       );
@@ -1899,101 +1877,57 @@ export default function App() {
                     onClick={handleConfirmRighteousBoyChoice}
                     className="w-full py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-[#0B0B0E] font-extrabold transition cursor-pointer"
                   >
-                    تأكيد اختيار اللاعب
+                    تأكيد اختيار المرافق
                   </button>
                 </>
               ) : (
-                <div className="space-y-3 text-center py-3">
-                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950/70 text-sky-200 border border-sky-600/40">
-                    لحظة حاسمة
+                <div className="space-y-4 text-center py-2">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-sky-950/60 text-sky-200 border border-sky-500/40">
+                    بطاقة الولد الصالح
                   </span>
-                  <h2 className="text-xl font-bold text-[#F5EFE6]">
-                    الولد الصالح يختار الآن من سيأخذه معه
+                  <h2 className="text-xl font-bold">
+                    {righteousBoyChoice.boyPlayerName} يختار مرافقه
                   </h2>
                   <p className="text-xs text-white/70 leading-relaxed">
-                    تم إقصاء {righteousBoyChoice.boyPlayerName} بالتصويت، وهو
-                    الآن يختار لاعباً واحداً ليخرج معه...
+                    بانتظار {righteousBoyChoice.boyPlayerName} لتحديد اللاعب الذي
+                    سيخرج معه.
                   </p>
+                  {renderStatusChips()}
                 </div>
               )}
             </section>
           )}
 
-        {/* شاشة نتيجة التصويت وكرت المقصّى */}
         {screen === "game" && phase === "vote_result" && voteOutcome && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl text-center space-y-5">
+          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="space-y-1.5">
-              <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#7A1220]/30 text-[#F5EFE6] border border-[#7A1220]">
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
                 نتيجة التصويت • اليوم {dayNumber}
               </span>
-              <h2 className="text-2xl font-bold">{voteOutcome.message}</h2>
+              <h2 className="text-2xl font-bold">قرار المدينة</h2>
+              <p className="text-xs text-white/85 leading-relaxed bg-[#0B0B0E] p-3.5 rounded-xl border border-white/10">
+                {voteOutcome.message}
+              </p>
             </div>
 
-            {voteOutcome.eliminatedPlayerName &&
-              voteOutcome.eliminatedPlayerRole && (
-                <div
-                  className={`p-5 rounded-2xl border space-y-2 ${
-                    ROLE_META[voteOutcome.eliminatedPlayerRole].badgeBg
-                  }`}
-                >
-                  <p className="text-xs text-white/60">كرت اللاعب المقصّى</p>
-                  <p className="text-2xl font-extrabold text-[#F5EFE6]">
-                    {voteOutcome.eliminatedPlayerName}
-                  </p>
-                  <p className="text-lg font-extrabold text-[#C8A45D]">
-                    {ROLE_META[voteOutcome.eliminatedPlayerRole].arabicName}
-                  </p>
-                  <p className="text-xs text-white/75 leading-relaxed">
-                    {ROLE_META[voteOutcome.eliminatedPlayerRole].shortAbility}
-                  </p>
-                </div>
-              )}
-
-            {voteOutcome.companionEliminatedPlayerName &&
-              voteOutcome.companionEliminatedPlayerRole && (
-                <div
-                  className={`p-5 rounded-2xl border space-y-2 ${
-                    ROLE_META[voteOutcome.companionEliminatedPlayerRole].badgeBg
-                  }`}
-                >
-                  <p className="text-xs text-white/60">
-                    اللاعب الذي اختاره الولد الصالح ليخرج معه
-                  </p>
-                  <p className="text-2xl font-extrabold text-[#F5EFE6]">
-                    {voteOutcome.companionEliminatedPlayerName}
-                  </p>
-                  <p className="text-lg font-extrabold text-[#C8A45D]">
-                    {
-                      ROLE_META[voteOutcome.companionEliminatedPlayerRole]
-                        .arabicName
-                    }
-                  </p>
-                  <p className="text-xs text-white/75 leading-relaxed">
-                    {
-                      ROLE_META[voteOutcome.companionEliminatedPlayerRole]
-                        .shortAbility
-                    }
-                  </p>
-                </div>
-              )}
+            {renderStatusChips()}
 
             {isHost ? (
               <button
                 type="button"
                 onClick={handleProceedAfterVoteResult}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
               >
-                تغميض ومتابعة الجولة
+                الانتقال إلى الليلة التالية
               </button>
             ) : (
               <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لمتابعة الجولة...
+                بانتظار المضيف للانتقال للمرحلة التالية...
               </div>
             )}
           </section>
         )}
 
-        {/* شاشة النصر */}
         {screen === "game" && phase === "victory" && victoryState && (
           <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl text-center space-y-5">
             <div className="space-y-2">

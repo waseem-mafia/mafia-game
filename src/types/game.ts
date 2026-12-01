@@ -16,6 +16,7 @@ export type GamePhase =
   | "night_boss"
   | "night_silencer"
   | "night_hospital"
+  | "night_pending_reveal"
   | "night_results"
   | "day_discussion"
   | "voting"
@@ -89,4 +90,5 @@ export interface RoomState {
   voteOutcome: VoteOutcome | null;
   righteousBoyChoice?: RighteousBoyChoiceState | null;
   victoryState: VictoryState | null;
+  pendingVictoryState?: VictoryState | null;
 }

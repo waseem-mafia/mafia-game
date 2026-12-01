@@ -46,6 +46,37 @@ export const ROLE_META: Record<CharacterRole, RoleInfo> = {
   },
 };
 
+function randomIntBelow(maxExclusive: number): number {
+  if (maxExclusive <= 1) return 0;
+
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.getRandomValues === "function"
+  ) {
+    const maxUint32 = 0xffffffff;
+    const limit = maxUint32 - (maxUint32 % maxExclusive);
+    const buffer = new Uint32Array(1);
+
+    while (true) {
+      globalThis.crypto.getRandomValues(buffer);
+      if (buffer[0] < limit) {
+        return buffer[0] % maxExclusive;
+      }
+    }
+  }
+
+  return Math.floor(Math.random() * maxExclusive);
+}
+
+export function shuffleArray<T>(items: readonly T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = randomIntBelow(i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 export function assignRolesRandomly(
   playerCount: number,
   settings: RoomSettings = DEFAULT_ROOM_SETTINGS
@@ -74,10 +105,5 @@ export function assignRolesRandomly(
     roles.push("good_citizen");
   }
 
-  for (let i = roles.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [roles[i], roles[j]] = [roles[j], roles[i]];
-  }
-
-  return roles;
+  return shuffleArray(roles);
 }
