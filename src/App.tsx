@@ -20,6 +20,48 @@ import type {
   VoteOutcome,
 } from "./types/game";
 
+const STORAGE_ROOM_KEY = "mafia_active_room_code";
+const STORAGE_PLAYER_KEY = "mafia_my_player_id";
+
+function getSavedSession(): { roomCode: string; playerId: string } {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlRoom = params.get("room")?.trim().toUpperCase() ?? "";
+    const urlPid = params.get("pid")?.trim() ?? "";
+
+    if (urlRoom && urlPid) {
+      return { roomCode: urlRoom, playerId: urlPid };
+    }
+
+    return {
+      roomCode: localStorage.getItem(STORAGE_ROOM_KEY) ?? "",
+      playerId: localStorage.getItem(STORAGE_PLAYER_KEY) ?? "",
+    };
+  } catch {
+    return { roomCode: "", playerId: "" };
+  }
+}
+
+function syncSessionToStorageAndUrl(roomCode: string, playerId: string) {
+  try {
+    const url = new URL(window.location.href);
+    if (roomCode && playerId) {
+      localStorage.setItem(STORAGE_ROOM_KEY, roomCode);
+      localStorage.setItem(STORAGE_PLAYER_KEY, playerId);
+      url.searchParams.set("room", roomCode);
+      url.searchParams.set("pid", playerId);
+    } else {
+      localStorage.removeItem(STORAGE_ROOM_KEY);
+      localStorage.removeItem(STORAGE_PLAYER_KEY);
+      url.searchParams.delete("room");
+      url.searchParams.delete("pid");
+    }
+    window.history.replaceState({}, "", url.toString());
+  } catch {
+    // تجاهل في حال تقييد المتصفح
+  }
+}
+
 function generateRoomCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
@@ -63,11 +105,17 @@ const EMPTY_NIGHT_ACTIONS: NightActions = {
 };
 
 export default function App() {
-  const [screen, setScreen] = useState<"home" | "game" | "rules">("home");
+  const savedSession = useMemo(() => getSavedSession(), []);
+  const [screen, setScreen] = useState<"home" | "game" | "rules">(
+    savedSession.roomCode && savedSession.playerId ? "game" : "home"
+  );
   const [playerName, setPlayerName] = useState("");
   const [joinCodeInput, setJoinCodeInput] = useState("");
-  const [activeRoomCode, setActiveRoomCode] = useState("");
-  const [myPlayerId, setMyPlayerId] = useState("");
+  const [activeRoomCode, setActiveRoomCode] = useState(savedSession.roomCode);
+  const [myPlayerId, setMyPlayerId] = useState(savedSession.playerId);
+  const [isRestoringSession, setIsRestoringSession] = useState(
+    Boolean(savedSession.roomCode && savedSession.playerId)
+  );
   const [roomData, setRoomData] = useState<RoomState | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [copied, setCopied] = useState(false);
@@ -82,22 +130,54 @@ export default function App() {
   // نافذة تأكيد إنهاء القيم والعودة للغرفة للأدمن
   const [isEndGameConfirmOpen, setIsEndGameConfirmOpen] = useState(false);
 
-  // استماع لحظي لحالة الغرفة في Firebase
+  // حفظ الجلسة تلقائياً في localStorage والرابط عند دخول غرفة، ومسحها عند الخروج
   useEffect(() => {
-    if (!activeRoomCode) return;
+    syncSessionToStorageAndUrl(activeRoomCode, myPlayerId);
+  }, [activeRoomCode, myPlayerId]);
+
+  // استماع لحظي لحالة الغرفة واستعادة الجلسة عند الرجوع للموقع
+  useEffect(() => {
+    if (!activeRoomCode) {
+      setIsRestoringSession(false);
+      return;
+    }
 
     const roomRef = ref(db, `rooms/${activeRoomCode}`);
     const unsubscribe = onValue(roomRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const val = snapshot.val() as RoomState;
-        setRoomData(val);
-      } else {
+      setIsRestoringSession(false);
+
+      if (!snapshot.exists()) {
+        setScreen("home");
+        setActiveRoomCode("");
+        setMyPlayerId("");
         setRoomData(null);
+        setIsRoleVisible(false);
+        setIsSettingsOpen(false);
+        setIsEndGameConfirmOpen(false);
+        return;
       }
+
+      const val = snapshot.val() as RoomState;
+      const stillInRoom = Boolean(myPlayerId && val.players?.[myPlayerId]);
+
+      if (!stillInRoom) {
+        setScreen("home");
+        setActiveRoomCode("");
+        setMyPlayerId("");
+        setRoomData(null);
+        setIsRoleVisible(false);
+        setIsSettingsOpen(false);
+        setIsEndGameConfirmOpen(false);
+        setErrorMsg("انتهت جلستك في الغرفة أو تم إخراجك بواسطة المضيف.");
+        return;
+      }
+
+      setRoomData(val);
+      setScreen("game");
     });
 
     return () => unsubscribe();
-  }, [activeRoomCode]);
+  }, [activeRoomCode, myPlayerId]);
 
   const players = useMemo(() => {
     if (!roomData?.players) return [];
@@ -108,23 +188,6 @@ export default function App() {
     () => players.find((p) => p.id === myPlayerId) ?? null,
     [players, myPlayerId]
   );
-
-  // إذا كان اللاعب داخل غرفة نشطة وتم طرده من قبل الأدمن
-  useEffect(() => {
-    if (screen === "game" && activeRoomCode && myPlayerId && roomData) {
-      const stillInRoom = Boolean(roomData.players?.[myPlayerId]);
-      if (!stillInRoom) {
-        setScreen("home");
-        setActiveRoomCode("");
-        setMyPlayerId("");
-        setRoomData(null);
-        setIsRoleVisible(false);
-        setIsSettingsOpen(false);
-        setIsEndGameConfirmOpen(false);
-        setErrorMsg("تم إخراجك من الغرفة بواسطة المضيف.");
-      }
-    }
-  }, [screen, activeRoomCode, myPlayerId, roomData]);
 
   const settings: RoomSettings = useMemo(
     () => ({
@@ -223,6 +286,7 @@ export default function App() {
   }, [players, righteousBoyChoice]);
 
   const handleGoHome = () => {
+    syncSessionToStorageAndUrl("", "");
     setScreen("home");
     setActiveRoomCode("");
     setMyPlayerId("");
@@ -464,6 +528,7 @@ export default function App() {
 
     try {
       await set(ref(db, `rooms/${code}`), initialState);
+      syncSessionToStorageAndUrl(code, hostId);
       setActiveRoomCode(code);
       setMyPlayerId(hostId);
       setIsRoleVisible(false);
@@ -498,15 +563,32 @@ export default function App() {
       }
 
       const existing = snap.val() as RoomState;
+      const existingPlayers = Object.values(existing.players ?? {});
+      const matchedPlayer = existingPlayers.find(
+        (p) => p.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+
+      // في حال بدأت اللعبة: السماح بالرجوع فقط إذا كان الاسم مسجلاً مسبقاً في نفس الغرفة
       if (existing.phase !== "lobby") {
-        setErrorMsg("اللعبة بدأت بالفعل في هذه الغرفة.");
+        if (!matchedPlayer) {
+          setErrorMsg(
+            "اللعبة بدأت بالفعل في هذه الغرفة ولا يوجد لاعب مسجل بهذا الاسم."
+          );
+          return;
+        }
+
+        syncSessionToStorageAndUrl(trimmedCode, matchedPlayer.id);
+        setActiveRoomCode(trimmedCode);
+        setMyPlayerId(matchedPlayer.id);
+        setIsRoleVisible(false);
+        setIsSettingsOpen(false);
+        setIsEndGameConfirmOpen(false);
+        setScreen("game");
         return;
       }
 
-      const alreadySameName = Object.values(existing.players ?? {}).some(
-        (p) => p.name.toLowerCase() === trimmedName.toLowerCase()
-      );
-      if (alreadySameName) {
+      // في حال الغرفة لا تزال في اللوبي: منع تكرار الاسم وإضافة لاعب جديد
+      if (matchedPlayer) {
         setErrorMsg("هذا الاسم مستخدم بالفعل في الغرفة، اختر اسماً آخر.");
         return;
       }
@@ -523,6 +605,7 @@ export default function App() {
       };
 
       await set(ref(db, `rooms/${trimmedCode}/players/${newId}`), newPlayer);
+      syncSessionToStorageAndUrl(trimmedCode, newId);
       setActiveRoomCode(trimmedCode);
       setMyPlayerId(newId);
       setIsRoleVisible(false);
@@ -931,7 +1014,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0B0E] text-[#F5EFE6] flex flex-col items-center justify-center p-4 pb-20 relative">
-      {screen !== "home" && (
+      {screen !== "home" && !isRestoringSession && (
         <aside className="w-full max-w-md md:w-auto md:max-w-none md:fixed md:top-6 md:start-6 z-20 mb-3 md:mb-0">
           <button
             type="button"
@@ -1086,7 +1169,18 @@ export default function App() {
           </div>
         )}
 
-        {screen === "home" && (
+        {isRestoringSession && (
+          <div className="bg-[#141318] border border-white/10 rounded-2xl p-6 text-center space-y-2 shadow-2xl">
+            <p className="text-sm font-bold text-[#C8A45D]">
+              جاري استعادة جلستك في الغرفة...
+            </p>
+            <p className="text-xs text-white/60">
+              يتم الآن إعادتك إلى مكانك في اللعبة تلقائياً.
+            </p>
+          </div>
+        )}
+
+        {!isRestoringSession && screen === "home" && (
           <main className="w-full min-w-0 overflow-hidden bg-[#141318] border border-white/10 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-5">
             <div className="space-y-2">
               <label className="block text-sm font-medium text-[#F5EFE6]/85">
@@ -1112,7 +1206,9 @@ export default function App() {
 
             <div className="relative flex items-center py-1">
               <div className="grow border-t border-white/10" />
-              <span className="px-3 text-xs text-white/40">أو انضم لغرفة</span>
+              <span className="px-3 text-xs text-white/40">
+                أو انضم / ارجع لغرفة
+              </span>
               <div className="grow border-t border-white/10" />
             </div>
 
@@ -1144,7 +1240,7 @@ export default function App() {
           </main>
         )}
 
-        {screen === "rules" && (
+        {!isRestoringSession && screen === "rules" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-4">
             <h2 className="text-xl font-bold text-[#C8A45D]">
               الشخصيات وقواعد اللعب
@@ -1187,7 +1283,7 @@ export default function App() {
           </section>
         )}
 
-        {screen === "game" && phase === "lobby" && (
+        {!isRestoringSession && screen === "game" && phase === "lobby" && (
           <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between bg-[#0B0B0E] p-4 rounded-xl border border-[#C8A45D]/30">
               <div>
@@ -1294,114 +1390,120 @@ export default function App() {
           </section>
         )}
 
-        {screen === "game" && phase === "role_reveal" && me && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1">
-              <p className="text-xs text-[#C8A45D] font-semibold">
-                دورك السرّي • {me.name}
-              </p>
-              <h2 className="text-xl font-bold">اعرف دورك قبل بدء الليل</h2>
-              <p className="text-xs text-white/65">
-                هذا الدور خاص بك على هاتفك فقط.
-              </p>
-            </div>
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "role_reveal" &&
+          me && (
+            <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+              <div className="space-y-1">
+                <p className="text-xs text-[#C8A45D] font-semibold">
+                  دورك السرّي • {me.name}
+                </p>
+                <h2 className="text-xl font-bold">اعرف دورك قبل بدء الليل</h2>
+                <p className="text-xs text-white/65">
+                  هذا الدور خاص بك على هاتفك فقط.
+                </p>
+              </div>
 
-            <div className="bg-[#0B0B0E] border border-white/15 rounded-2xl p-5 text-center space-y-4">
-              {!isRoleVisible ? (
-                <button
-                  type="button"
-                  onClick={() => setIsRoleVisible(true)}
-                  className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
-                >
-                  كشف دوري السرّي
-                </button>
-              ) : (
-                <div className="space-y-3">
-                  <div
-                    className={`p-4 rounded-xl border ${
-                      ROLE_META[me.role].badgeBg
-                    }`}
-                  >
-                    <p className="text-xs text-white/60 mb-1">شخصيتك هي</p>
-                    <p className="text-2xl font-extrabold text-[#F5EFE6]">
-                      {ROLE_META[me.role].arabicName}
-                    </p>
-                    <p className="text-xs text-white/80 mt-2 leading-relaxed">
-                      {ROLE_META[me.role].shortAbility}
-                    </p>
-                  </div>
-
+              <div className="bg-[#0B0B0E] border border-white/15 rounded-2xl p-5 text-center space-y-4">
+                {!isRoleVisible ? (
                   <button
                     type="button"
-                    onClick={handleConfirmMyRole}
-                    className="w-full py-3 rounded-xl bg-[#1F1D26] hover:bg-white/10 border border-[#C8A45D]/40 text-sm font-bold text-[#C8A45D] transition cursor-pointer"
+                    onClick={() => setIsRoleVisible(true)}
+                    className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
                   >
-                    إخفاء وتأكيد استلام الدور ✓
+                    كشف دوري السرّي
                   </button>
+                ) : (
+                  <div className="space-y-3">
+                    <div
+                      className={`p-4 rounded-xl border ${
+                        ROLE_META[me.role].badgeBg
+                      }`}
+                    >
+                      <p className="text-xs text-white/60 mb-1">شخصيتك هي</p>
+                      <p className="text-2xl font-extrabold text-[#F5EFE6]">
+                        {ROLE_META[me.role].arabicName}
+                      </p>
+                      <p className="text-xs text-white/80 mt-2 leading-relaxed">
+                        {ROLE_META[me.role].shortAbility}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleConfirmMyRole}
+                      className="w-full py-3 rounded-xl bg-[#1F1D26] hover:bg-white/10 border border-[#C8A45D]/40 text-sm font-bold text-[#C8A45D] transition cursor-pointer"
+                    >
+                      إخفاء وتأكيد استلام الدور ✓
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-xs text-white/60 flex justify-between">
+                <span>تأكيد اللاعبين:</span>
+                <span>
+                  {players.filter((p) => p.hasConfirmedRole).length}/
+                  {players.length}
+                </span>
+              </div>
+
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => patchRoom({ phase: "first_day_intro" })}
+                  disabled={!allConfirmedRoles}
+                  className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] disabled:opacity-40 disabled:cursor-not-allowed font-extrabold transition cursor-pointer"
+                >
+                  {allConfirmedRoles
+                    ? "الانتقال إلى اليوم الأول للتعارف"
+                    : "بانتظار تأكيد جميع اللاعبين"}
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  {me.hasConfirmedRole
+                    ? "تم تأكيد دورك — بانتظار المضيف..."
+                    : "اكشف دورك وأكّد استلامه."}
                 </div>
               )}
-            </div>
+            </section>
+          )}
 
-            <div className="text-xs text-white/60 flex justify-between">
-              <span>تأكيد اللاعبين:</span>
-              <span>
-                {players.filter((p) => p.hasConfirmedRole).length}/{players.length}
-              </span>
-            </div>
-
-            {isHost ? (
-              <button
-                type="button"
-                onClick={() => patchRoom({ phase: "first_day_intro" })}
-                disabled={!allConfirmedRoles}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] disabled:opacity-40 disabled:cursor-not-allowed font-extrabold transition cursor-pointer"
-              >
-                {allConfirmedRoles
-                  ? "الانتقال إلى اليوم الأول للتعارف"
-                  : "بانتظار تأكيد جميع اللاعبين"}
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                {me.hasConfirmedRole
-                  ? "تم تأكيد دورك — بانتظار المضيف..."
-                  : "اكشف دورك وأكّد استلامه."}
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "first_day_intro" && (
+            <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+              <div className="space-y-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                  اليوم الأول • تعارف فقط
+                </span>
+                <h2 className="text-2xl font-bold">بداية التعارف في المدينة</h2>
+                <p className="text-xs text-white/75 leading-relaxed">
+                  اليوم الأول مخصص للتعارف والنقاش العام فقط — لا يوجد تصويت أو
+                  إقصاء اليوم.
+                </p>
               </div>
-            )}
-          </section>
-        )}
 
-        {screen === "game" && phase === "first_day_intro" && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1.5">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                اليوم الأول • تعارف فقط
-              </span>
-              <h2 className="text-2xl font-bold">بداية التعارف في المدينة</h2>
-              <p className="text-xs text-white/75 leading-relaxed">
-                اليوم الأول مخصص للتعارف والنقاش العام فقط — لا يوجد تصويت أو
-                إقصاء اليوم.
-              </p>
-            </div>
+              {renderStatusChips()}
 
-            {renderStatusChips()}
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={handleEnterNight}
+                  className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
+                >
+                  حلول الليل — بدء الليلة {dayNumber}
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  بانتظار المضيف لبدء الليل...
+                </div>
+              )}
+            </section>
+          )}
 
-            {isHost ? (
-              <button
-                type="button"
-                onClick={handleEnterNight}
-                className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
-              >
-                حلول الليل — بدء الليلة {dayNumber}
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لبدء الليل...
-              </div>
-            )}
-          </section>
-        )}
-
-        {screen === "game" && phase === "night_boss" && (
+        {!isRestoringSession && screen === "game" && phase === "night_boss" && (
           <section className="bg-[#141318] border border-[#7A1220]/60 rounded-2xl p-6 shadow-2xl space-y-5">
             {canActAsKillBoss ? (
               <>
@@ -1500,276 +1602,286 @@ export default function App() {
           </section>
         )}
 
-        {screen === "game" && phase === "night_silencer" && (
-          <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl space-y-5">
-            {canActAsSilencer ? (
-              <>
-                <div className="space-y-1">
-                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                    الليلة {dayNumber} • خطوة التسكيت
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "night_silencer" && (
+            <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl space-y-5">
+              {canActAsSilencer ? (
+                <>
+                  <div className="space-y-1">
+                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                      الليلة {dayNumber} • خطوة التسكيت
+                    </span>
+                    <h2 className="text-2xl font-bold text-[#C8A45D]">
+                      {combinedSingleMafiaId === me?.id
+                        ? "قائمة المافيا المتبقي (التسكيت)"
+                        : "قائمة مافيا التسكيت"}
+                    </h2>
+                    <p className="text-xs text-white/65">
+                      التسكيت إجباري — اختر اللاعب الذي سيُمنع من الكلام في نقاش
+                      النهار اليوم.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {alivePlayers.map((p) => {
+                      const selected = nightActions.silenceTargetId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            patchRoom({
+                              nightActions: {
+                                ...nightActions,
+                                silenceTargetId: p.id,
+                              },
+                            })
+                          }
+                          className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
+                            selected
+                              ? "bg-[#C8A45D]/20 border-[#C8A45D] text-[#F5EFE6]"
+                              : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
+                          }`}
+                        >
+                          <span className="text-sm font-bold truncate w-full">
+                            {p.name}
+                          </span>
+                          <span className="text-[11px] text-[#C8A45D]">
+                            {selected ? "هدف التسكيت ✓" : "اختيار"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmSilencerAction}
+                    className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                  >
+                    تأكيد قرار التسكيت وحفظ قرار الليل
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-4 text-center py-2">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#1F1D26] text-[#C8A45D] border border-[#C8A45D]/30">
+                    الليلة {dayNumber} • همسات الظلام
                   </span>
-                  <h2 className="text-2xl font-bold text-[#C8A45D]">
-                    {combinedSingleMafiaId === me?.id
-                      ? "قائمة المافيا المتبقي (التسكيت)"
-                      : "قائمة مافيا التسكيت"}
+                  <h2 className="text-xl font-bold text-[#F5EFE6]">
+                    {isAliveMe ? "الليل مستمر في المدينة" : "انتهى دورك في اللعبة"}
                   </h2>
-                  <p className="text-xs text-white/65">
-                    التسكيت إجباري — اختر اللاعب الذي سيُمنع من الكلام في نقاش
-                    النهار اليوم.
+                  <p className="text-xs text-white/70 leading-relaxed">
+                    {isAliveMe
+                      ? "يتم الآن تحديد من سيُمنع من الكلام في نقاش النهار. التزم الهدوء ولا تكشف شيئاً."
+                      : "تم إقصاؤك من اللعبة ولا توجد لك أي قوائم أو أدوار بعد الإقصاء."}
+                  </p>
+
+                  <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-3.5 text-right space-y-2 text-xs">
+                    <div className="flex justify-between text-white/65">
+                      <span>حالتك الحالية:</span>
+                      <span className="font-semibold text-[#F5EFE6]">
+                        {isAliveMe ? "على قيد الحياة" : "مستبعد (منتهي الدور)"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-white/65">
+                      <span>الأحياء في المدينة:</span>
+                      <span className="font-semibold text-[#C8A45D]">
+                        {alivePlayers.length} لاعبين
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-white/45">
+                    بانتظار انتهاء خطوة التسكيت...
                   </p>
                 </div>
+              )}
+            </section>
+          )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  {alivePlayers.map((p) => {
-                    const selected = nightActions.silenceTargetId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() =>
-                          patchRoom({
-                            nightActions: {
-                              ...nightActions,
-                              silenceTargetId: p.id,
-                            },
-                          })
-                        }
-                        className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
-                          selected
-                            ? "bg-[#C8A45D]/20 border-[#C8A45D] text-[#F5EFE6]"
-                            : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
-                        }`}
-                      >
-                        <span className="text-sm font-bold truncate w-full">
-                          {p.name}
-                        </span>
-                        <span className="text-[11px] text-[#C8A45D]">
-                          {selected ? "هدف التسكيت ✓" : "اختيار"}
-                        </span>
-                      </button>
-                    );
-                  })}
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "night_hospital" && (
+            <section className="bg-[#141318] border border-emerald-500/40 rounded-2xl p-6 shadow-2xl space-y-5">
+              {canActAsHospital ? (
+                <>
+                  <div className="space-y-1">
+                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-emerald-950/70 text-emerald-200 border border-emerald-500/50">
+                      الليلة {dayNumber} • خطوة المستشفى
+                    </span>
+                    <h2 className="text-2xl font-bold text-emerald-200">
+                      قائمة المستشفى
+                    </h2>
+                    <p className="text-xs text-white/65">
+                      الحماية إجبارية — اختر لاعباً لحمايته من الاغتيال الليلة
+                      (يمكنك اختيار نفسك).
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {alivePlayers.map((p) => {
+                      const selected = nightActions.protectTargetId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            patchRoom({
+                              nightActions: {
+                                ...nightActions,
+                                protectTargetId: p.id,
+                              },
+                            })
+                          }
+                          className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
+                            selected
+                              ? "bg-emerald-950/75 border-emerald-400 text-emerald-100"
+                              : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
+                          }`}
+                        >
+                          <span className="text-sm font-bold truncate w-full">
+                            {p.name}
+                          </span>
+                          <span className="text-[11px] text-emerald-300">
+                            {selected ? "محمي ✓" : "حماية"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmHospitalAndResolveNight}
+                    className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                  >
+                    تأكيد الحماية وإنهاء قرارات الليل
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-4 text-center py-2">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#1F1D26] text-[#C8A45D] border border-[#C8A45D]/30">
+                    الليلة {dayNumber} • رعاية الليل
+                  </span>
+                  <h2 className="text-xl font-bold text-[#F5EFE6]">
+                    {isAliveMe ? "الليل مستمر في المدينة" : "انتهى دورك في اللعبة"}
+                  </h2>
+                  <p className="text-xs text-white/70 leading-relaxed">
+                    {isAliveMe
+                      ? "يتم الآن إتمام قرار الحماية الليلي قبل إعلان نتائج الليل."
+                      : "تم إقصاؤك من اللعبة ولا توجد لك أي قوائم أو أدوار بعد الإقصاء."}
+                  </p>
+                  {renderStatusChips()}
                 </div>
+              )}
+            </section>
+          )}
 
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "night_pending_reveal" && (
+            <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl text-center space-y-5">
+              <div className="space-y-1.5">
+                <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                  الليلة {dayNumber} • اكتملت القرارات
+                </span>
+                <h2 className="text-2xl font-bold">نتائج الليل جاهزة</h2>
+                <p className="text-xs text-white/70">
+                  {isHost
+                    ? "اضغط على الزر لإعلان أحداث الليل لجميع اللاعبين."
+                    : "بانتظار المضيف لكشف نتائج الليل..."}
+                </p>
+              </div>
+
+              {isHost ? (
                 <button
                   type="button"
-                  onClick={handleConfirmSilencerAction}
+                  onClick={handleRevealNightResultsByAdmin}
                   className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
                 >
-                  تأكيد قرار التسكيت وحفظ قرار الليل
+                  إعلان نتائج الليل
                 </button>
-              </>
-            ) : (
-              <div className="space-y-4 text-center py-2">
-                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#1F1D26] text-[#C8A45D] border border-[#C8A45D]/30">
-                  الليلة {dayNumber} • همسات الظلام
+              ) : (
+                renderStatusChips()
+              )}
+            </section>
+          )}
+
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "night_results" && (
+            <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+              <div className="space-y-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                  صباح اليوم {dayNumber} • أحداث الليل
                 </span>
-                <h2 className="text-xl font-bold text-[#F5EFE6]">
-                  {isAliveMe ? "الليل مستمر في المدينة" : "انتهى دورك في اللعبة"}
-                </h2>
-                <p className="text-xs text-white/70 leading-relaxed">
-                  {isAliveMe
-                    ? "يتم الآن تحديد من سيُمنع من الكلام في نقاش النهار. التزم الهدوء ولا تكشف شيئاً."
-                    : "تم إقصاؤك من اللعبة ولا توجد لك أي قوائم أو أدوار بعد الإقصاء."}
-                </p>
-
-                <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-3.5 text-right space-y-2 text-xs">
-                  <div className="flex justify-between text-white/65">
-                    <span>حالتك الحالية:</span>
-                    <span className="font-semibold text-[#F5EFE6]">
-                      {isAliveMe ? "على قيد الحياة" : "مستبعد (منتهي الدور)"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-white/65">
-                    <span>الأحياء في المدينة:</span>
-                    <span className="font-semibold text-[#C8A45D]">
-                      {alivePlayers.length} لاعبين
-                    </span>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-white/45">
-                  بانتظار انتهاء خطوة التسكيت...
-                </p>
+                <h2 className="text-2xl font-bold">ملخص ما جرى في الليل</h2>
               </div>
-            )}
-          </section>
-        )}
 
-        {screen === "game" && phase === "night_hospital" && (
-          <section className="bg-[#141318] border border-emerald-500/40 rounded-2xl p-6 shadow-2xl space-y-5">
-            {canActAsHospital ? (
-              <>
-                <div className="space-y-1">
-                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-emerald-950/70 text-emerald-200 border border-emerald-500/50">
-                    الليلة {dayNumber} • خطوة المستشفى
-                  </span>
-                  <h2 className="text-2xl font-bold text-emerald-200">
-                    قائمة المستشفى
-                  </h2>
-                  <p className="text-xs text-white/65">
-                    الحماية إجبارية — اختر لاعباً لحمايته من الاغتيال الليلة
-                    (يمكنك اختيار نفسك).
-                  </p>
-                </div>
+              <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2 text-xs leading-relaxed">
+                {nightOutcome && nightOutcome.summaryLines.length > 0 ? (
+                  nightOutcome.summaryLines.map((line, i) => (
+                    <p key={i} className="text-[#F5EFE6]/90">
+                      • {line}
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-white/70">مرّ الليل بهدوء دون أحداث.</p>
+                )}
+              </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  {alivePlayers.map((p) => {
-                    const selected = nightActions.protectTargetId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() =>
-                          patchRoom({
-                            nightActions: {
-                              ...nightActions,
-                              protectTargetId: p.id,
-                            },
-                          })
-                        }
-                        className={`flex flex-col items-start justify-between gap-1 px-3.5 py-3 rounded-xl border text-right transition cursor-pointer ${
-                          selected
-                            ? "bg-emerald-950/75 border-emerald-400 text-emerald-100"
-                            : "bg-[#0B0B0E] border-white/10 text-white/80 hover:bg-white/5"
-                        }`}
-                      >
-                        <span className="text-sm font-bold truncate w-full">
-                          {p.name}
-                        </span>
-                        <span className="text-[11px] text-emerald-300">
-                          {selected ? "محمي ✓" : "حماية"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              {renderStatusChips()}
 
+              {isHost ? (
                 <button
                   type="button"
-                  onClick={handleConfirmHospitalAndResolveNight}
-                  className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                  onClick={handleStartDayDiscussion}
+                  className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
                 >
-                  تأكيد الحماية وإنهاء قرارات الليل
+                  بدء نقاش النهار
                 </button>
-              </>
-            ) : (
-              <div className="space-y-4 text-center py-2">
-                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#1F1D26] text-[#C8A45D] border border-[#C8A45D]/30">
-                  الليلة {dayNumber} • رعاية الليل
-                </span>
-                <h2 className="text-xl font-bold text-[#F5EFE6]">
-                  {isAliveMe ? "الليل مستمر في المدينة" : "انتهى دورك في اللعبة"}
-                </h2>
-                <p className="text-xs text-white/70 leading-relaxed">
-                  {isAliveMe
-                    ? "يتم الآن إتمام قرار الحماية الليلي قبل إعلان نتائج الليل."
-                    : "تم إقصاؤك من اللعبة ولا توجد لك أي قوائم أو أدوار بعد الإقصاء."}
-                </p>
-                {renderStatusChips()}
-              </div>
-            )}
-          </section>
-        )}
-
-        {screen === "game" && phase === "night_pending_reveal" && (
-          <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl text-center space-y-5">
-            <div className="space-y-1.5">
-              <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                الليلة {dayNumber} • اكتملت القرارات
-              </span>
-              <h2 className="text-2xl font-bold">نتائج الليل جاهزة</h2>
-              <p className="text-xs text-white/70">
-                {isHost
-                  ? "اضغط على الزر لإعلان أحداث الليل لجميع اللاعبين."
-                  : "بانتظار المضيف لكشف نتائج الليل..."}
-              </p>
-            </div>
-
-            {isHost ? (
-              <button
-                type="button"
-                onClick={handleRevealNightResultsByAdmin}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
-              >
-                إعلان نتائج الليل
-              </button>
-            ) : (
-              renderStatusChips()
-            )}
-          </section>
-        )}
-
-        {screen === "game" && phase === "night_results" && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1.5">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                صباح اليوم {dayNumber} • أحداث الليل
-              </span>
-              <h2 className="text-2xl font-bold">ملخص ما جرى في الليل</h2>
-            </div>
-
-            <div className="bg-[#0B0B0E] border border-white/10 rounded-xl p-4 space-y-2 text-xs leading-relaxed">
-              {nightOutcome && nightOutcome.summaryLines.length > 0 ? (
-                nightOutcome.summaryLines.map((line, i) => (
-                  <p key={i} className="text-[#F5EFE6]/90">
-                    • {line}
-                  </p>
-                ))
               ) : (
-                <p className="text-white/70">مرّ الليل بهدوء دون أحداث.</p>
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  بانتظار المضيف لبدء نقاش النهار...
+                </div>
               )}
-            </div>
+            </section>
+          )}
 
-            {renderStatusChips()}
-
-            {isHost ? (
-              <button
-                type="button"
-                onClick={handleStartDayDiscussion}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
-              >
-                بدء نقاش النهار
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لبدء نقاش النهار...
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "day_discussion" && (
+            <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+              <div className="space-y-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                  اليوم {dayNumber} • نقاش النهار
+                </span>
+                <h2 className="text-2xl font-bold">نقاش وتحليل المدينة</h2>
+                <p className="text-xs text-white/70 leading-relaxed">
+                  تناقشوا حول أحداث الليلة وقرروا من المشتبه به قبل فتح التصويت.
+                </p>
               </div>
-            )}
-          </section>
-        )}
 
-        {screen === "game" && phase === "day_discussion" && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1.5">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                اليوم {dayNumber} • نقاش النهار
-              </span>
-              <h2 className="text-2xl font-bold">نقاش وتحليل المدينة</h2>
-              <p className="text-xs text-white/70 leading-relaxed">
-                تناقشوا حول أحداث الليلة وقرروا من المشتبه به قبل فتح التصويت.
-              </p>
-            </div>
+              {renderStatusChips()}
 
-            {renderStatusChips()}
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => patchRoom({ voteTargetId: null, phase: "voting" })}
+                  className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
+                >
+                  بدء التصويت
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  بانتظار المضيف لفتح التصويت...
+                </div>
+              )}
+            </section>
+          )}
 
-            {isHost ? (
-              <button
-                type="button"
-                onClick={() => patchRoom({ voteTargetId: null, phase: "voting" })}
-                className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
-              >
-                بدء التصويت
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لفتح التصويت...
-              </div>
-            )}
-          </section>
-        )}
-
-        {screen === "game" && phase === "voting" && (
+        {!isRestoringSession && screen === "game" && phase === "voting" && (
           <section className="bg-[#141318] border border-[#C8A45D]/40 rounded-2xl p-6 shadow-2xl space-y-5">
             <div className="space-y-1">
               <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
@@ -1827,7 +1939,8 @@ export default function App() {
           </section>
         )}
 
-        {screen === "game" &&
+        {!isRestoringSession &&
+          screen === "game" &&
           phase === "righteous_boy_choice" &&
           righteousBoyChoice && (
             <section className="bg-[#141318] border border-sky-500/50 rounded-2xl p-6 shadow-2xl space-y-5">
@@ -1898,67 +2011,73 @@ export default function App() {
             </section>
           )}
 
-        {screen === "game" && phase === "vote_result" && voteOutcome && (
-          <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
-            <div className="space-y-1.5">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
-                نتيجة التصويت • اليوم {dayNumber}
-              </span>
-              <h2 className="text-2xl font-bold">قرار المدينة</h2>
-              <p className="text-xs text-white/85 leading-relaxed bg-[#0B0B0E] p-3.5 rounded-xl border border-white/10">
-                {voteOutcome.message}
-              </p>
-            </div>
-
-            {renderStatusChips()}
-
-            {isHost ? (
-              <button
-                type="button"
-                onClick={handleProceedAfterVoteResult}
-                className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
-              >
-                الانتقال إلى الليلة التالية
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف للانتقال للمرحلة التالية...
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "vote_result" &&
+          voteOutcome && (
+            <section className="bg-[#141318] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5">
+              <div className="space-y-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-[#C8A45D]/15 text-[#C8A45D] border border-[#C8A45D]/40">
+                  نتيجة التصويت • اليوم {dayNumber}
+                </span>
+                <h2 className="text-2xl font-bold">قرار المدينة</h2>
+                <p className="text-xs text-white/85 leading-relaxed bg-[#0B0B0E] p-3.5 rounded-xl border border-white/10">
+                  {voteOutcome.message}
+                </p>
               </div>
-            )}
-          </section>
-        )}
 
-        {screen === "game" && phase === "victory" && victoryState && (
-          <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl text-center space-y-5">
-            <div className="space-y-2">
-              <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/20 text-[#C8A45D] border border-[#C8A45D]/40 font-bold">
-                نهاية اللعبة
-              </span>
-              <h2 className="text-3xl font-extrabold text-[#C8A45D]">
-                {victoryState.winner === "mafia"
-                  ? "فوز المافيا"
-                  : "فوز المواطنين"}
-              </h2>
-              <p className="text-sm text-white/80 leading-relaxed">
-                {victoryState.reason}
-              </p>
-            </div>
+              {renderStatusChips()}
 
-            {isHost ? (
-              <button
-                type="button"
-                onClick={handleConfirmEndGameToLobby}
-                className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
-              >
-                العودة إلى غرفة الانتظار
-              </button>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
-                بانتظار المضيف لإعادة الجميع إلى غرفة الانتظار...
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={handleProceedAfterVoteResult}
+                  className="w-full py-3.5 rounded-xl bg-[#7A1220] hover:bg-[#8E1626] font-bold transition cursor-pointer"
+                >
+                  الانتقال إلى الليلة التالية
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  بانتظار المضيف للانتقال للمرحلة التالية...
+                </div>
+              )}
+            </section>
+          )}
+
+        {!isRestoringSession &&
+          screen === "game" &&
+          phase === "victory" &&
+          victoryState && (
+            <section className="bg-[#141318] border border-[#C8A45D]/50 rounded-2xl p-6 shadow-2xl text-center space-y-5">
+              <div className="space-y-2">
+                <span className="inline-block px-3 py-1 rounded-full text-xs bg-[#C8A45D]/20 text-[#C8A45D] border border-[#C8A45D]/40 font-bold">
+                  نهاية اللعبة
+                </span>
+                <h2 className="text-3xl font-extrabold text-[#C8A45D]">
+                  {victoryState.winner === "mafia"
+                    ? "فوز المافيا"
+                    : "فوز المواطنين"}
+                </h2>
+                <p className="text-sm text-white/80 leading-relaxed">
+                  {victoryState.reason}
+                </p>
               </div>
-            )}
-          </section>
-        )}
+
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={handleConfirmEndGameToLobby}
+                  className="w-full py-3.5 rounded-xl bg-[#C8A45D] text-[#0B0B0E] font-extrabold transition cursor-pointer"
+                >
+                  العودة إلى غرفة الانتظار
+                </button>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0B0E] border border-white/10 text-center text-xs text-white/70">
+                  بانتظار المضيف لإعادة الجميع إلى غرفة الانتظار...
+                </div>
+              )}
+            </section>
+          )}
       </div>
     </div>
   );
