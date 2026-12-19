@@ -977,7 +977,6 @@ export default function App() {
   const showAdminEndGameButton =
     screen === "game" && phase !== "lobby" && isHost;
 
-  /** يحدد نوع الكرت: من القيمة المخزنة، وإلا من قائمة اللاعبين (عرض فقط) */
   const roleOf = (
     id: string | null | undefined,
     stored: CharacterRole | null | undefined
@@ -1372,18 +1371,18 @@ export default function App() {
                 <span>اللاعبون المنضمون ({players.length})</span>
                 <span>الحد الأدنى: {MIN_PLAYERS}</span>
               </div>
-              <div className="grid grid-cols-2 gap-2 max-h-72 overflow-y-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto">
                 {players.map((p) => (
                   <div
                     key={p.id}
                     className="player-tile cursor-default"
                     style={accentStyle(p.permission === "host" ? GOLD : "#E6DCC8")}
                   >
-                    <span className="tile-avatar">
+                    <span className="tile-avatar shrink-0">
                       {Array.from(p.name.trim())[0] ?? "؟"}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-bold truncate">
+                      <span className="block text-sm font-bold break-words leading-snug">
                         {p.name}
                       </span>
                       <span className="block text-[11px] tile-label">
@@ -1715,7 +1714,7 @@ export default function App() {
                 aliveTitle: "الليل مستمر في المدينة",
                 aliveBody:
                   "يتم الآن إتمام قرار الحماية الليلي قبل إعلان نتائج الليل.",
-                extra: renderChips(),
+                extra: renderStateBox(),
               })
             )}
           </Panel>
@@ -1745,7 +1744,7 @@ export default function App() {
                 إعلان نتائج الليل
               </button>
             ) : (
-              renderChips()
+              renderStateBox()
             )}
           </Panel>
         )}

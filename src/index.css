@@ -29,6 +29,9 @@ h2,
 h3,
 .font-display {
   font-family: var(--font-display);
+  letter-spacing: normal;
+  word-spacing: normal;
+  font-kerning: none;
 }
 
 button:focus-visible,
