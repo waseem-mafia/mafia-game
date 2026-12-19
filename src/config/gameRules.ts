@@ -11,6 +11,12 @@ export interface RoleInfo {
   arabicName: string;
   shortAbility: string;
   badgeBg: string;
+  /** لون الشخصية المستخدم في البطاقة والتحديد (عرض فقط) */
+  accent: string;
+  /** عبارة قصيرة تظهر على البطاقة (عرض فقط) */
+  tagline: string;
+  /** اسم الفريق للعرض فقط */
+  team: "mafia" | "citizens";
 }
 
 export const ROLE_META: Record<CharacterRole, RoleInfo> = {
@@ -19,30 +25,45 @@ export const ROLE_META: Record<CharacterRole, RoleInfo> = {
     shortAbility:
       "يختار هدف الاغتيال في الليل (لا يغتال نفسه أو زميله)، ويتولى التسكيت أيضاً إذا خرج زميله أو إذا كان هو فرد المافيا الوحيد.",
     badgeBg: "bg-[#7A1220]/25 border-[#7A1220] text-[#F5EFE6]",
+    accent: "#D0475A",
+    tagline: "يأمر فيُنفَّذ",
+    team: "mafia",
   },
   mafia_silencer: {
     arabicName: "مافيا التسكيت",
     shortAbility:
       "يختار إجبارياً لاعباً لتسكيته في الليل فيُمنع من الكلام نهاراً لكنه يصوّت، ويتولى الاغتيال أيضاً إذا خرج زميله.",
     badgeBg: "bg-[#5A0E18]/30 border-[#C8A45D]/50 text-[#F5EFE6]",
+    accent: "#C8A45D",
+    tagline: "يُسكِت من يشاء",
+    team: "mafia",
   },
   hospital: {
     arabicName: "المستشفى",
     shortAbility:
       "يختار إجبارياً لاعباً لحمايته من الاغتيال في الليل (ويمكنه حماية نفسه) ما دام على قيد الحياة.",
     badgeBg: "bg-emerald-950/50 border-emerald-600/50 text-emerald-200",
+    accent: "#34D399",
+    tagline: "يحمي من يختار",
+    team: "citizens",
   },
   good_citizen: {
     arabicName: "مواطن صالح",
     shortAbility:
       "يحلل أحداث الليل والنهار ويشارك في التصويت لكشف أفراد المافيا وإقصائهم.",
     badgeBg: "bg-[#1F1D26] border-white/15 text-[#F5EFE6]",
+    accent: "#E6DCC8",
+    tagline: "صوت المدينة",
+    team: "citizens",
   },
   righteous_boy: {
     arabicName: "الولد الصالح",
     shortAbility:
       "من فريق المواطنين: إذا قُتل ليلاً يخرج بشكل طبيعي، أما إذا خرج بتصويت النهار (عند تفعيل البطاقة من الإعدادات) فتظهر له قائمة خاصة ليختار لاعباً واحداً من الأحياء (غير نفسه وغير المقصيين سابقاً) ليخرج معه.",
     badgeBg: "bg-sky-950/50 border-sky-500/50 text-sky-200",
+    accent: "#4CC3F5",
+    tagline: "ضمير المدينة",
+    team: "citizens",
   },
 };
 
