@@ -10,7 +10,49 @@ export const TEAM_LABEL: Record<"mafia" | "citizens", string> = {
   citizens: "فريق المواطنين",
 };
 
-/* ───────────── أيقونات الشخصيات (SVG) ───────────── */
+const ROLE_IMAGES: Record<CharacterRole, string> = {
+  mafia_boss: "/cards/boss.jpg",
+  mafia_silencer: "/cards/silencer.jpg",
+  hospital: "/cards/doctor.jpg",
+  righteous_boy: "/cards/righteous.jpg",
+  good_citizen: "/cards/citizen.jpg",
+};
+
+const CARD_BACK_IMAGE = "/cards/card-back.jpg";
+
+function CardArt({
+  src,
+  alt,
+  fallback,
+  className = "",
+}: {
+  src: string;
+  alt: string;
+  fallback: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`relative overflow-hidden rounded-xl border border-amber-500/25 bg-[#120d16] ${className}`}
+    >
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        className="w-full h-full object-cover block"
+        onError={(e) => {
+          const img = e.currentTarget;
+          img.style.display = "none";
+          const fb = img.nextElementSibling as HTMLElement | null;
+          if (fb) fb.style.display = "grid";
+        }}
+      />
+      <div className="hidden w-full h-full place-items-center">{fallback}</div>
+    </div>
+  );
+}
+
+/* ───────────── أيقونات الشخصيات (SVG - احتياط) ───────────── */
 
 export function RoleEmblem({ role }: { role: CharacterRole }) {
   return (
@@ -67,24 +109,24 @@ type CardSize = "sm" | "md" | "lg";
 
 const CARD_SIZES: Record<
   CardSize,
-  { box: string; emblem: string; title: string; tag: string }
+  { box: string; art: string; title: string; tag: string }
 > = {
   sm: {
-    box: "w-[6.2rem] px-2 py-3 gap-1.5",
-    emblem: "w-12 h-12",
-    title: "text-[13px]",
+    box: "w-[6.4rem] p-1.5 gap-1.5",
+    art: "w-full aspect-[3/4]",
+    title: "text-[12px]",
     tag: "text-[9px]",
   },
   md: {
-    box: "w-36 px-3 py-4 gap-2",
-    emblem: "w-16 h-16",
-    title: "text-base",
+    box: "w-40 p-2 gap-2",
+    art: "w-full aspect-[3/4]",
+    title: "text-sm",
     tag: "text-[10px]",
   },
   lg: {
-    box: "px-5 py-6 gap-3",
-    emblem: "w-28 h-28",
-    title: "text-2xl",
+    box: "w-full h-full p-2.5 gap-2",
+    art: "w-full flex-1 min-h-0",
+    title: "text-lg",
     tag: "text-xs",
   },
 };
@@ -112,9 +154,16 @@ export function RoleCard({
         className={`role-card flex items-start gap-3.5 p-3.5 ${className}`}
         style={accentStyle(meta.accent)}
       >
-        <div className="role-emblem w-14 h-14 shrink-0">
-          <RoleEmblem role={role} />
-        </div>
+        <CardArt
+          src={ROLE_IMAGES[role]}
+          alt={meta.arabicName}
+          className="w-16 h-20 shrink-0"
+          fallback={
+            <div className="role-emblem w-12 h-12">
+              <RoleEmblem role={role} />
+            </div>
+          }
+        />
         <div className="min-w-0 relative">
           <p className="text-[10px] font-semibold" style={{ color: meta.accent }}>
             {TEAM_LABEL[meta.team]}
@@ -133,7 +182,7 @@ export function RoleCard({
   const sz = CARD_SIZES[size];
   return (
     <div
-      className={`role-card flex flex-col items-center justify-center text-center ${sz.box} ${className}`}
+      className={`role-card flex flex-col items-center text-center ${sz.box} ${className}`}
       style={accentStyle(meta.accent)}
     >
       {caption && (
@@ -141,9 +190,16 @@ export function RoleCard({
           {caption}
         </p>
       )}
-      <div className={`role-emblem ${sz.emblem}`}>
-        <RoleEmblem role={role} />
-      </div>
+      <CardArt
+        src={ROLE_IMAGES[role]}
+        alt={meta.arabicName}
+        className={sz.art}
+        fallback={
+          <div className="role-emblem w-16 h-16">
+            <RoleEmblem role={role} />
+          </div>
+        }
+      />
       <h3
         className={`relative font-display font-extrabold leading-tight ${sz.title}`}
       >
@@ -164,13 +220,20 @@ export function FlipRoleCard({
   flipped: boolean;
 }) {
   return (
-    <div className={`flip mx-auto w-60 h-80 ${flipped ? "is-flipped" : ""}`}>
+    <div className={`flip mx-auto w-64 h-[23rem] ${flipped ? "is-flipped" : ""}`}>
       <div className="flip-inner">
         <div className="flip-face">
-          <div className="role-card card-back w-full h-full grid place-items-center">
-            <div className="role-emblem w-24 h-24 font-display text-5xl font-extrabold">
-              ؟
-            </div>
+          <div className="role-card card-back w-full h-full p-2">
+            <CardArt
+              src={CARD_BACK_IMAGE}
+              alt="ظهر البطاقة"
+              className="w-full h-full"
+              fallback={
+                <div className="role-emblem w-24 h-24 font-display text-5xl font-extrabold">
+                  ؟
+                </div>
+              }
+            />
           </div>
         </div>
         <div className="flip-face flip-front">
@@ -263,9 +326,16 @@ export function PanelHeader({
   return (
     <div className="flex items-start gap-3.5" style={accentStyle(accent)}>
       {role && (
-        <div className="role-emblem w-14 h-14 shrink-0">
-          <RoleEmblem role={role} />
-        </div>
+        <CardArt
+          src={ROLE_IMAGES[role]}
+          alt={ROLE_META[role].arabicName}
+          className="w-14 h-16 shrink-0"
+          fallback={
+            <div className="role-emblem w-14 h-14">
+              <RoleEmblem role={role} />
+            </div>
+          }
+        />
       )}
       <div className="space-y-1.5 min-w-0">
         <Pill accent={accent}>{badge}</Pill>
