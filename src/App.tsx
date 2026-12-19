@@ -37,6 +37,7 @@ import {
 
 const STORAGE_ROOM_KEY = "mafia_active_room_code";
 const STORAGE_PLAYER_KEY = "mafia_my_player_id";
+const STALE_ROOM_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
 const CRIMSON = "#D0475A";
 const GOLD = "#C8A45D";
@@ -58,43 +59,63 @@ const DAY_PHASES: GamePhase[] = [
   "vote_result",
 ];
 
-function getSavedSession(): { roomCode: string; playerId: string } {
+type RoomStateWithMeta = RoomState & { createdAt?: number };
+
+function getSavedSession(): {
+  roomCode: string;
+  playerId: string;
+  inviteCode: string;
+} {
   try {
     const params = new URLSearchParams(window.location.search);
-    const urlRoom = params.get("room")?.trim().toUpperCase() ?? "";
-    const urlPid = params.get("pid")?.trim() ?? "";
-
-    if (urlRoom && urlPid) {
-      return { roomCode: urlRoom, playerId: urlPid };
-    }
+    const inviteCode = params.get("room")?.trim().toUpperCase() ?? "";
 
     return {
       roomCode: localStorage.getItem(STORAGE_ROOM_KEY) ?? "",
       playerId: localStorage.getItem(STORAGE_PLAYER_KEY) ?? "",
+      inviteCode,
     };
   } catch {
-    return { roomCode: "", playerId: "" };
+    return { roomCode: "", playerId: "", inviteCode: "" };
   }
 }
 
 function syncSessionToStorageAndUrl(roomCode: string, playerId: string) {
   try {
-    const url = new URL(window.location.href);
     if (roomCode && playerId) {
       localStorage.setItem(STORAGE_ROOM_KEY, roomCode);
       localStorage.setItem(STORAGE_PLAYER_KEY, playerId);
-      url.searchParams.set("room", roomCode);
-      url.searchParams.set("pid", playerId);
     } else {
       localStorage.removeItem(STORAGE_ROOM_KEY);
       localStorage.removeItem(STORAGE_PLAYER_KEY);
+    }
+
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("room") || url.searchParams.has("pid")) {
       url.searchParams.delete("room");
       url.searchParams.delete("pid");
+      window.history.replaceState({}, "", url.toString());
     }
-    window.history.replaceState({}, "", url.toString());
   } catch {
     // تجاهل في حال تقييد المتصفح
   }
+}
+
+function isRoomFromDifferentDayOrExpired(val: RoomStateWithMeta): boolean {
+  const createdAt = val.createdAt;
+  if (!createdAt || typeof createdAt !== "number") return false;
+
+  const now = Date.now();
+  if (now - createdAt > STALE_ROOM_MAX_AGE_MS) return true;
+
+  const createdDate = new Date(createdAt);
+  const today = new Date(now);
+  const sameDay =
+    createdDate.getFullYear() === today.getFullYear() &&
+    createdDate.getMonth() === today.getMonth() &&
+    createdDate.getDate() === today.getDate();
+
+  return !sameDay;
 }
 
 function generateRoomCode(): string {
@@ -147,7 +168,7 @@ export default function App() {
     savedSession.roomCode && savedSession.playerId ? "game" : "home"
   );
   const [playerName, setPlayerName] = useState("");
-  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [joinCodeInput, setJoinCodeInput] = useState(savedSession.inviteCode);
   const [activeRoomCode, setActiveRoomCode] = useState(savedSession.roomCode);
   const [myPlayerId, setMyPlayerId] = useState(savedSession.playerId);
   const [isRestoringSession, setIsRestoringSession] = useState(
@@ -180,6 +201,7 @@ export default function App() {
       setIsRestoringSession(false);
 
       if (!snapshot.exists()) {
+        syncSessionToStorageAndUrl("", "");
         setScreen("home");
         setActiveRoomCode("");
         setMyPlayerId("");
@@ -190,10 +212,11 @@ export default function App() {
         return;
       }
 
-      const val = snapshot.val() as RoomState;
+      const val = snapshot.val() as RoomStateWithMeta;
       const stillInRoom = Boolean(myPlayerId && val.players?.[myPlayerId]);
 
       if (!stillInRoom) {
+        syncSessionToStorageAndUrl("", "");
         setScreen("home");
         setActiveRoomCode("");
         setMyPlayerId("");
@@ -202,6 +225,19 @@ export default function App() {
         setIsSettingsOpen(false);
         setIsEndGameConfirmOpen(false);
         setErrorMsg("انتهت جلستك في الغرفة أو تم إخراجك بواسطة المضيف.");
+        return;
+      }
+
+      if (isRoomFromDifferentDayOrExpired(val)) {
+        syncSessionToStorageAndUrl("", "");
+        setScreen("home");
+        setActiveRoomCode("");
+        setMyPlayerId("");
+        setRoomData(null);
+        setIsRoleVisible(false);
+        setIsSettingsOpen(false);
+        setIsEndGameConfirmOpen(false);
+        setErrorMsg("تم إنهاء الجلسة السابقة تلقائياً لأنها من يوم سابق.");
         return;
       }
 
@@ -544,8 +580,9 @@ export default function App() {
       hasConfirmedRole: false,
     };
 
-    const initialState: RoomState = {
+    const initialState: RoomStateWithMeta = {
       roomCode: code,
+      createdAt: Date.now(),
       phase: "lobby",
       dayNumber: 1,
       settings: { ...DEFAULT_ROOM_SETTINGS },
@@ -595,7 +632,12 @@ export default function App() {
         return;
       }
 
-      const existing = snap.val() as RoomState;
+      const existing = snap.val() as RoomStateWithMeta;
+      if (isRoomFromDifferentDayOrExpired(existing)) {
+        setErrorMsg("هذه الغرفة منتهية أو من يوم سابق، أنشئ غرفة جديدة.");
+        return;
+      }
+
       const existingPlayers = Object.values(existing.players ?? {});
       const matchedPlayer = existingPlayers.find(
         (p) => p.name.trim().toLowerCase() === trimmedName.toLowerCase()
